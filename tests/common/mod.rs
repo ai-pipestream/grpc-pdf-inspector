@@ -76,6 +76,209 @@ pub fn text_pdf(pages: u32, body_words: usize, marker: &str) -> Vec<u8> {
     bytes
 }
 
+/// Build a one-page text PDF titled `title`, encrypted with an owner
+/// password and an empty user password.
+///
+/// That is the everyday "protected" file: any reader opens it without
+/// asking, and the owner password only guards the permission bits. A caller
+/// who sends some other password has sent the wrong one, and the parser
+/// falls back to the empty password the file accepts.
+#[must_use]
+pub fn owner_protected_pdf(title: &str, marker: &str) -> Vec<u8> {
+    let mut doc = Document::load_mem(&text_pdf(1, 40, marker)).expect("reload the fixture");
+    let info_id = doc.add_object(dictionary! {
+        "Title" => Object::string_literal(title),
+    });
+    doc.trailer.set("Info", info_id);
+    // An encrypted file must carry an /ID; the key is derived from it.
+    doc.trailer.set(
+        "ID",
+        vec![
+            Object::string_literal("0123456789abcdef"),
+            Object::string_literal("0123456789abcdef"),
+        ],
+    );
+    let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 {
+        document: &doc,
+        owner_password: "owner",
+        user_password: "",
+        key_length: 128,
+        permissions: lopdf::Permissions::all(),
+    })
+    .expect("an RC4 encryption state");
+    doc.encrypt(&state).expect("encrypt the fixture");
+
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).expect("serialize fixture");
+    bytes
+}
+
+/// Build a one-page text PDF titled `title` that also carries an object
+/// stream inflating to `inflated_bytes`, referenced by nothing.
+///
+/// The page, its font and its information dictionary are plain objects, so
+/// a reader that steps over the object stream reads the document whole. The
+/// extractor's PDF library does exactly that; the metadata reader's newer
+/// one refuses the whole load once a stream passes the inflation limit. That
+/// is the shape of the case where the text arrives and the file's own facts
+/// cannot be read.
+#[must_use]
+pub fn oversized_object_stream_pdf(title: &str, marker: &str, inflated_bytes: usize) -> Vec<u8> {
+    // Written by hand: lopdf's own writer repacks object streams on save,
+    // and this one has to reach the reader exactly as it is.
+    let header = "8 0 ";
+    let mut packed = header.as_bytes().to_vec();
+    packed.extend_from_slice(b"<< /Padding true >>");
+    packed.resize(packed.len() + inflated_bytes, b' ');
+    let mut object_stream = Stream::new(dictionary! {}, packed);
+    object_stream
+        .compress()
+        .expect("compress the object stream");
+
+    let content = format!("BT /F1 12 Tf 50 750 Td ({marker} page 1) Tj ET");
+    let objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+          /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
+            .to_vec(),
+        [
+            format!("<< /Length {} >>\nstream\n", content.len()).into_bytes(),
+            content.into_bytes(),
+            b"\nendstream".to_vec(),
+        ]
+        .concat(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        format!("<< /Title ({title}) >>").into_bytes(),
+        [
+            format!(
+                "<< /Type /ObjStm /N 1 /First {} /Filter /FlateDecode /Length {} >>\nstream\n",
+                header.len(),
+                object_stream.content.len()
+            )
+            .into_bytes(),
+            object_stream.content,
+            b"\nendstream".to_vec(),
+        ]
+        .concat(),
+    ];
+
+    let mut bytes = b"%PDF-1.5\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        bytes.extend_from_slice(body);
+        bytes.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for offset in offsets {
+        bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R /Info 6 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    bytes
+}
+
+/// Build a one-page text PDF whose font lives in an object stream that
+/// inflates to `inflated_bytes`, indexed by a cross-reference stream.
+///
+/// Unlike [`oversized_object_stream_pdf`], the object stream holds an
+/// object the page needs: the cross-reference stream says object 5, the
+/// page's font, is packed inside it. A reader that steps over an object
+/// stream past its inflation limit loses the font without a word.
+#[must_use]
+pub fn packed_font_pdf(marker: &str, inflated_bytes: usize) -> Vec<u8> {
+    let header = "5 0 ";
+    let mut packed = header.as_bytes().to_vec();
+    packed.extend_from_slice(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    packed.resize(packed.len() + inflated_bytes, b' ');
+    let mut object_stream = Stream::new(dictionary! {}, packed);
+    object_stream
+        .compress()
+        .expect("compress the object stream");
+
+    let content = format!("BT /F1 12 Tf 50 750 Td ({marker} page 1) Tj ET");
+    // Objects 1 to 4 and 6 are plain; 5 is packed in 6; 7 is the
+    // cross-reference stream, written after them.
+    let plain: Vec<(u32, Vec<u8>)> = vec![
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+        (
+            3,
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+              /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
+                .to_vec(),
+        ),
+        (
+            4,
+            [
+                format!("<< /Length {} >>\nstream\n", content.len()).into_bytes(),
+                content.into_bytes(),
+                b"\nendstream".to_vec(),
+            ]
+            .concat(),
+        ),
+        (
+            6,
+            [
+                format!(
+                    "<< /Type /ObjStm /N 1 /First {} /Filter /FlateDecode /Length {} >>\nstream\n",
+                    header.len(),
+                    object_stream.content.len()
+                )
+                .into_bytes(),
+                object_stream.content,
+                b"\nendstream".to_vec(),
+            ]
+            .concat(),
+        ),
+    ];
+
+    let mut bytes = b"%PDF-1.5\n".to_vec();
+    let mut offsets = std::collections::BTreeMap::new();
+    for (number, body) in &plain {
+        offsets.insert(*number, bytes.len());
+        bytes.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
+        bytes.extend_from_slice(body);
+        bytes.extend_from_slice(b"\nendobj\n");
+    }
+    let xref_offset = bytes.len();
+    offsets.insert(7, xref_offset);
+
+    // /W [1 4 2]: type, then offset or container, then generation or index.
+    let mut rows = Vec::new();
+    for number in 0..=7u32 {
+        let (kind, second, third): (u8, u32, u16) = match number {
+            0 => (0, 0, 65535),
+            5 => (2, 6, 0),
+            _ => (1, u32::try_from(offsets[&number]).expect("small file"), 0),
+        };
+        rows.push(kind);
+        rows.extend_from_slice(&second.to_be_bytes());
+        rows.extend_from_slice(&third.to_be_bytes());
+    }
+    bytes.extend_from_slice(
+        format!(
+            "7 0 obj\n<< /Type /XRef /Size 8 /W [1 4 2] /Root 1 0 R /Length {} >>\nstream\n",
+            rows.len()
+        )
+        .as_bytes(),
+    );
+    bytes.extend_from_slice(&rows);
+    bytes.extend_from_slice(b"\nendstream\nendobj\n");
+    bytes.extend_from_slice(format!("startxref\n{xref_offset}\n%%EOF\n").as_bytes());
+    bytes
+}
+
 /// Build a scanned-style PDF: `pages` pages, each a full-page raster with no
 /// text operators at all.
 ///
@@ -562,6 +765,46 @@ pub fn table_pdf() -> Vec<u8> {
     bytes
 }
 
+/// Build a one-page PDF with a borderless table of short aligned cells,
+/// `rows` rows by three columns under a line of prose, whose first `ruled`
+/// rows are also boxed in by drawn rules.
+///
+/// Two detectors read it: the markdown renderer's table finder sees every
+/// aligned row, and the line-driven detector sees the ruled ones. They
+/// agree that this is one table, and disagree about how many rows it has.
+#[must_use]
+pub fn partly_ruled_table_pdf(rows: usize, ruled: usize) -> Vec<u8> {
+    const COLUMNS: [i32; 3] = [72, 240, 400];
+    const RIGHT: i32 = 540;
+    const PITCH: i32 = 24;
+    const TOP: i32 = 700;
+
+    let mut content = String::from(
+        "BT /F1 11 Tf 72 760 Td (A line of ordinary running prose above the table, set to fill the measure.) Tj ET\n",
+    );
+    let edge = |row: usize| TOP + 16 - PITCH * i32::try_from(row).expect("rows fit in an i32");
+    for row in 0..=ruled {
+        let y = edge(row);
+        content.push_str(&format!("{} {y} m {RIGHT} {y} l S\n", COLUMNS[0] - 6));
+    }
+    for x in COLUMNS.iter().map(|x| x - 6).chain([RIGHT]) {
+        content.push_str(&format!("{x} {} m {x} {} l S\n", edge(ruled), edge(0)));
+    }
+    for row in 0..rows {
+        let y = TOP - PITCH * i32::try_from(row).expect("rows fit in an i32");
+        let year = 1830 + row;
+        let cells = [
+            format!("{year}"),
+            format!("Entry{row}"),
+            format!("Value{row}"),
+        ];
+        for (column, text) in COLUMNS.iter().zip(cells) {
+            content.push_str(&format!("BT /F1 11 Tf {column} {y} Td ({text}) Tj ET\n"));
+        }
+    }
+    framed_pdf(&content, None, None)
+}
+
 /// The [`table_pdf`] grid on a page with `rotate`, drawn upright in user
 /// space, or drawn turned (`turned`) so that it reads upright on a
 /// `/Rotate 270` page: the text runs down the sheet, the rows advance
@@ -760,6 +1003,16 @@ fn ruled_table_page(with_borderless: bool) -> Vec<u8> {
 /// by default and used to strip silently.
 #[must_use]
 pub fn furniture_pdf(pages: u32, head: &str) -> Vec<u8> {
+    furniture_pdf_with(pages, head, None)
+}
+
+/// [`furniture_pdf`], with one more line of body text, `line.1`, drawn in a
+/// larger size above the paragraph of page `line.0`.
+///
+/// The line is the page's own content wherever its letters happen to match
+/// the running head's.
+#[must_use]
+pub fn furniture_pdf_with(pages: u32, head: &str, line: Option<(u32, &str)>) -> Vec<u8> {
     let mut doc = Document::with_version("1.5");
     let pages_id = doc.new_object_id();
     let font_id = doc.add_object(dictionary! {
@@ -772,6 +1025,9 @@ pub fn furniture_pdf(pages: u32, head: &str) -> Vec<u8> {
     for page in 1..=pages {
         let mut content = String::new();
         content.push_str(&format!("BT /F1 9 Tf 72 760 Td ({head}) Tj ET\n"));
+        if let Some((_, text)) = line.filter(|(on, _)| *on == page) {
+            content.push_str(&format!("BT /F1 16 Tf 72 725 Td ({text}) Tj ET\n"));
+        }
         for line in 0..8 {
             let y = 700 - 16 * line;
             content.push_str(&format!(
@@ -1007,6 +1263,78 @@ pub fn styled_pdf() -> Vec<u8> {
                     BT /F1 11 Tf 72 672 Td (and ordinary prose after it again.) Tj ET"
         .to_vec();
     let content_id = doc.add_object(Stream::new(dictionary! {}, content));
+
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Resources" => dictionary! {
+            "Font" => dictionary! { "F1" => regular_id, "F2" => bold_id },
+        },
+        "Contents" => content_id,
+    });
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => 1,
+        }),
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).expect("serialize fixture");
+    bytes
+}
+
+/// Build a one-page PDF whose prose contains the characters markdown uses
+/// for markup, drawn as ordinary text in a regular face.
+///
+/// Nothing on the page is emphasised and nothing but its first line is a
+/// heading. `heading` is one line of 20 pt Helvetica-Bold; each entry of
+/// `paragraphs` is the lines of one paragraph of 11 pt Helvetica, set at a
+/// 14 pt leading with a wide gap before the next paragraph. Both fonts use
+/// WinAnsiEncoding, in which byte 0x60 is the backtick.
+#[must_use]
+pub fn literal_markup_pdf(heading: &str, paragraphs: &[&[&str]]) -> Vec<u8> {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let regular_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let bold_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica-Bold",
+        "Encoding" => "WinAnsiEncoding",
+    });
+
+    let literal = |text: &str| {
+        text.replace('\\', "\\\\")
+            .replace('(', "\\(")
+            .replace(')', "\\)")
+    };
+    let mut content = format!("BT /F2 20 Tf 72 730 Td ({}) Tj ET\n", literal(heading));
+    let mut y = 690;
+    for paragraph in paragraphs {
+        for line in *paragraph {
+            content.push_str(&format!(
+                "BT /F1 11 Tf 72 {y} Td ({}) Tj ET\n",
+                literal(line)
+            ));
+            y -= 14;
+        }
+        y -= 34;
+    }
+    let content_id = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
 
     let page_id = doc.add_object(dictionary! {
         "Type" => "Page",
@@ -1691,6 +2019,21 @@ pub fn symbol_soup_pdf() -> Vec<u8> {
     prose_then(symbol_soup)
 }
 
+/// Build a one-page PDF whose only text is [`PROSE`] put through
+/// [`symbol_soup`]: a text layer, and no text worth keeping in it.
+#[must_use]
+pub fn soup_only_pdf() -> Vec<u8> {
+    let mut content = String::new();
+    for (index, line) in PROSE.iter().enumerate() {
+        let y = 700 - 16 * i32::try_from(index).expect("eight lines fit in an i32");
+        content.push_str(&format!(
+            "BT /F1 11 Tf 72 {y} Td ({}) Tj ET\n",
+            symbol_soup(line)
+        ));
+    }
+    framed_pdf(&content, None, None)
+}
+
 /// Two pages of [`PROSE`], the second put through `second`.
 fn prose_then(second: fn(&str) -> String) -> Vec<u8> {
     let mut doc = Document::with_version("1.5");
@@ -2193,6 +2536,433 @@ pub fn inflating_pdf(pages: u32, inflated_bytes: usize) -> Vec<u8> {
     bytes
 }
 
+/// How the page in [`truncated_walk_pdf`] runs past what the walk reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overrun {
+    /// One million and one path operators after the page's text, in the
+    /// page's own content stream.
+    PageOperators,
+    /// A stray `]` in the page's own content stream, before the label.
+    PageStopsParsing,
+    /// The page invokes a small labelled form ten thousand and one times;
+    /// the label of the last invocation is drawn at its own place.
+    FormInvocations,
+    /// The label sits in a form nested seven deep below the page.
+    FormDepth,
+    /// The page invokes a form whose content has a stray `]` before the
+    /// label.
+    FormStopsParsing,
+    /// The page invokes a form that is not a stream.
+    FormNotAStream,
+}
+
+/// A page of ordinary text and a label the walk can only reach by going
+/// past one of its limits, the way `overrun` says.
+///
+/// The page's own text (`marker`, and the words "body text") is drawn
+/// before anything else, so a walk that stops short still has it. The
+/// label, `marker` followed by "label", is what a stopped walk loses. Page
+/// two is a plain text page, so the document is text-based however the
+/// first page reads.
+#[must_use]
+pub fn truncated_walk_pdf(overrun: Overrun, marker: &str) -> Vec<u8> {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let fonts = || dictionary! { "Font" => dictionary! { "F1" => font_id } };
+    let text = |page: u32| {
+        let mut content =
+            format!("BT /F1 12 Tf 72 720 Td ({marker} body text on page {page}) Tj\n");
+        for line in 0..10 {
+            content.push_str(&format!(
+                "0 -14 Td (line {line} of the body of page {page}) Tj\n"
+            ));
+        }
+        content.push_str("ET\n");
+        content
+    };
+    let label = format!("BT /F1 12 Tf 72 400 Td ({marker} label) Tj ET");
+    let form = |doc: &mut Document, content: Vec<u8>, xobjects: Option<lopdf::Dictionary>| {
+        let mut resources = fonts();
+        if let Some(xobjects) = xobjects {
+            resources.set("XObject", xobjects);
+        }
+        doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Resources" => resources,
+            },
+            content,
+        ))
+    };
+
+    let mut first = text(1);
+    let mut xobjects = None;
+    match overrun {
+        Overrun::PageOperators => {
+            first.push_str(&"n\n".repeat(1_000_001));
+            first.push_str(&label);
+        }
+        Overrun::FormInvocations => {
+            let quiet = form(&mut doc, b"q Q".to_vec(), None);
+            let labelled = form(&mut doc, label.clone().into_bytes(), None);
+            first.push_str(&"/Fq Do\n".repeat(10_000));
+            first.push_str("/Fl Do\n");
+            xobjects = Some(dictionary! { "Fq" => quiet, "Fl" => labelled });
+        }
+        Overrun::FormDepth => {
+            let mut inner = form(&mut doc, label.clone().into_bytes(), None);
+            for _ in 0..7 {
+                inner = form(
+                    &mut doc,
+                    b"/Fn Do".to_vec(),
+                    Some(dictionary! { "Fn" => inner }),
+                );
+            }
+            first.push_str("/Fn Do\n");
+            xobjects = Some(dictionary! { "Fn" => inner });
+        }
+        Overrun::PageStopsParsing => {
+            first.push_str(
+                "]
+",
+            );
+            first.push_str(&label);
+        }
+        Overrun::FormStopsParsing => {
+            let broken = form(&mut doc, format!("q Q ] {label}").into_bytes(), None);
+            first.push_str("/Fb Do\n");
+            xobjects = Some(dictionary! { "Fb" => broken });
+        }
+        Overrun::FormNotAStream => {
+            let not_a_stream = doc.add_object(dictionary! { "Type" => "XObject" });
+            first.push_str("/Fb Do\n");
+            xobjects = Some(dictionary! { "Fb" => not_a_stream });
+        }
+    }
+
+    let mut kids = Vec::new();
+    for (page, content) in [(1, first), (2, text(2))] {
+        let mut stream = Stream::new(dictionary! {}, content.into_bytes());
+        stream.compress().expect("compress the content stream");
+        let content_id = doc.add_object(stream);
+        let mut resources = fonts();
+        if page == 1
+            && let Some(xobjects) = xobjects.clone()
+        {
+            resources.set("XObject", xobjects);
+        }
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => resources,
+            "Contents" => content_id,
+        });
+        kids.push(Object::Reference(page_id));
+    }
+
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => 2,
+        }),
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).expect("serialize fixture");
+    bytes
+}
+
+/// A page of plain English set in a subset font whose `/Differences` name
+/// every glyph by its raw glyph id (`/gid00036`), the way a subsetter
+/// writes them, with a ToUnicode CMap covering the codes only when
+/// `with_tounicode` is set.
+///
+/// The codes are ASCII, so the text decodes through the base encoding to
+/// readable words and no letter statistics can tell anything is wrong.
+/// What says it is unreadable is the font: a glyph id names a shape in a
+/// font program, not a character, and only a ToUnicode CMap says which
+/// character that shape is. With `in_form` the first page's text is drawn
+/// by a Form XObject the page invokes rather than by the page itself.
+///
+/// Page two is set in plain Helvetica. Both pages share one font resource
+/// dictionary, so page two lists the subset font without using it.
+#[must_use]
+pub fn gid_named_glyphs_pdf(with_tounicode: bool, in_form: bool) -> Vec<u8> {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let mut differences: Vec<Object> = vec![32.into()];
+    for code in 32u8..=126 {
+        differences.push(Object::Name(
+            format!("gid{:05}", u32::from(code) - 29).into_bytes(),
+        ));
+    }
+    let mut subset = dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "ABCDEF+Garamond",
+        "FirstChar" => 32,
+        "LastChar" => 126,
+        "Widths" => vec![Object::Integer(500); 95],
+        "Encoding" => dictionary! {
+            "Type" => "Encoding",
+            "Differences" => differences,
+        },
+    };
+    if with_tounicode {
+        let cmap = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+                    /CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n\
+                    1 begincodespacerange\n<00> <FF>\nendcodespacerange\n\
+                    1 beginbfrange\n<20> <7E> <0020>\nendbfrange\n\
+                    endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+        let cmap_id = doc.add_object(Stream::new(dictionary! {}, cmap.as_bytes().to_vec()));
+        subset.set("ToUnicode", cmap_id);
+    }
+    let subset_id = doc.add_object(subset);
+    let plain_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+
+    let prose = [
+        "The committee met on Tuesday to review the quarterly results",
+        "and agreed that the new warehouse would open in the spring.",
+        "Several members asked for a clearer account of the costs,",
+        "which the treasurer promised to circulate before the next meeting.",
+    ];
+    let mut kids = Vec::new();
+    for (page, font) in [(1, "F1"), (2, "F2")] {
+        let mut content = format!("BT /{font} 12 Tf 72 720 Td\n");
+        for line in prose {
+            content.push_str(&format!("({line}) Tj 0 -16 Td\n"));
+        }
+        content.push_str("ET");
+        let fonts = dictionary! { "F1" => subset_id, "F2" => plain_id };
+        let mut resources = dictionary! { "Font" => fonts.clone() };
+        if page == 1 && in_form {
+            let form_id = doc.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                    "Resources" => dictionary! { "Font" => fonts },
+                },
+                content.into_bytes(),
+            ));
+            resources.set("XObject", dictionary! { "Fx" => form_id });
+            content = "/Fx Do".to_owned();
+        }
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => resources,
+            "Contents" => content_id,
+        });
+        kids.push(Object::Reference(page_id));
+    }
+
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => 2,
+        }),
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).expect("serialize fixture");
+    bytes
+}
+
+/// A PDF that opens and has no page in it: a catalog whose page tree is an
+/// empty `/Pages` node.
+///
+/// There is nothing on it to classify. The only true statements about it are
+/// "it has no pages" and "this is not a document anybody can index".
+#[must_use]
+pub fn pageless_pdf() -> Vec<u8> {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.add_object(dictionary! {
+        "Type" => "Pages",
+        "Kids" => Vec::<Object>::new(),
+        "Count" => 0,
+    });
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).expect("serialize fixture");
+    bytes
+}
+
+/// What stands where a page's content should be in [`damaged_content_pdf`].
+///
+/// The first five are damage. The last two are the controls: a page that
+/// looks damaged to a careless check and is not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Contents {
+    /// The content stream says `/FlateDecode` and its bytes are not deflate
+    /// data at all: nothing can be read from it.
+    BrokenFlate,
+    /// `/Contents` names an object the file does not hold.
+    MissingObject,
+    /// `/Contents` names an object that is not a stream.
+    NotAStream,
+    /// A real compressed content stream with a run of its bytes
+    /// overwritten partway through: the page's first lines decode and the
+    /// rest does not.
+    CorruptedMidway,
+    /// Two content streams, the first whole and the second
+    /// [`Contents::BrokenFlate`].
+    SecondStreamBroken,
+    /// Not damage. A real compressed content stream with its trailing
+    /// checksum cut off, which writers do and every reader accepts: all of
+    /// the page decodes.
+    NoChecksum,
+    /// Not damage. The page has no `/Contents` at all, which is how a
+    /// blank page is written.
+    Absent,
+}
+
+/// A text document of `pages` pages in which the pages in `altered`
+/// (1-indexed) have `contents` where their content should be.
+///
+/// Every page of this document was written as born-digital text: a first
+/// line carrying `marker` and the page number, and forty numbered body
+/// lines. A damaged page still has its page dictionary, its font and its
+/// place in the tree. What it lost is the one thing that says what is drawn
+/// on it.
+#[must_use]
+pub fn damaged_content_pdf(
+    pages: u32,
+    altered: &[u32],
+    contents: Contents,
+    marker: &str,
+) -> Vec<u8> {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let broken_flate = || {
+        Stream::new(
+            dictionary! { "Filter" => "FlateDecode" },
+            // Not a zlib header, and not deflate after it either.
+            b"\xde\xad\xbe\xef this was a compressed page once ".repeat(40),
+        )
+    };
+
+    let mut kids = Vec::new();
+    for page in 1..=pages {
+        let mut text = String::from("BT /F1 12 Tf 50 750 Td\n");
+        text.push_str(&format!("({marker} page {page}) Tj\n"));
+        for line in 0..40 {
+            // The numbers keep the lines from compressing into one
+            // back-reference, so the stream is long enough to damage in
+            // the middle.
+            text.push_str(&format!(
+                "0 -14 Td (line {line} of page {page} holds {} and {}) Tj\n",
+                (line + 3) * 7919 % 1009,
+                (line + 11) * 104_729 % 997,
+            ));
+        }
+        text.push_str("ET");
+        let whole = Stream::new(dictionary! {}, text.into_bytes());
+        let compressed = || {
+            let mut stream = whole.clone();
+            stream.compress().expect("compress the content stream");
+            assert!(stream.content.len() > 200, "{}", stream.content.len());
+            stream
+        };
+
+        let contents: Option<Object> = if altered.contains(&page) {
+            match contents {
+                Contents::BrokenFlate => Some(doc.add_object(broken_flate()).into()),
+                Contents::MissingObject => Some(doc.new_object_id().into()),
+                Contents::NotAStream => Some(doc.add_object(dictionary! { "Length" => 0 }).into()),
+                Contents::CorruptedMidway => {
+                    let mut stream = compressed();
+                    let middle = stream.content.len() / 2;
+                    stream.content[middle..middle + 24].fill(0xff);
+                    Some(doc.add_object(stream).into())
+                }
+                Contents::SecondStreamBroken => {
+                    let first = doc.add_object(whole);
+                    let second = doc.add_object(broken_flate());
+                    Some(vec![Object::Reference(first), Object::Reference(second)].into())
+                }
+                Contents::NoChecksum => {
+                    let mut stream = compressed();
+                    let cut = stream.content.len() - 4;
+                    stream.set_content(stream.content[..cut].to_vec());
+                    Some(doc.add_object(stream).into())
+                }
+                Contents::Absent => None,
+            }
+        } else {
+            Some(doc.add_object(whole).into())
+        };
+        let mut page_dict = dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! { "F1" => font_id },
+            },
+        };
+        if let Some(contents) = contents {
+            page_dict.set("Contents", contents);
+        }
+        kids.push(Object::Reference(doc.add_object(page_dict)));
+    }
+
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => pages,
+        }),
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).expect("serialize fixture");
+    bytes
+}
+
 /// Bytes that are not a PDF at all.
 #[must_use]
 pub fn garbage() -> Vec<u8> {
@@ -2314,6 +3084,17 @@ pub async fn start_with(limits: Limits) -> Harness {
 /// Start a server on an ephemeral localhost port, built by `build` around
 /// the counters the harness will report.
 pub async fn start_with_service(build: impl FnOnce(Arc<Metrics>) -> PdfGrpc) -> Harness {
+    start_with_service_and_endpoint(build, |endpoint| endpoint).await
+}
+
+/// [`start_with_service`], with the client's connection settings passed
+/// through `configure` first. A test that needs the transport to stop
+/// buffering for a reader that is not reading narrows the flow-control
+/// windows here.
+pub async fn start_with_service_and_endpoint(
+    build: impl FnOnce(Arc<Metrics>) -> PdfGrpc,
+    configure: impl FnOnce(Endpoint) -> Endpoint,
+) -> Harness {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind ephemeral port");
@@ -2329,8 +3110,7 @@ pub async fn start_with_service(build: impl FnOnce(Arc<Metrics>) -> PdfGrpc) -> 
             .expect("server failed");
     });
 
-    let channel = Endpoint::from_shared(format!("http://{addr}"))
-        .expect("endpoint")
+    let channel = configure(Endpoint::from_shared(format!("http://{addr}")).expect("endpoint"))
         .connect()
         .await
         .expect("connect to server");
