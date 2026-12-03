@@ -109,6 +109,19 @@ The private APIs, and what each unblocks:
     `OcrRecommendationReason` list beside it, so a caller can tell a
     recommendation about the named pages from one about the whole
     document.
+14. **Which characters of the markdown are the page's own**
+    (`src/markdown/literal.rs`, `src/markdown/convert.rs`, `src/types.rs`,
+    `src/markdown/mod.rs`). The renderer copies page text into its output
+    unescaped, so an asterisk, a `#`, a backtick or a `<` that the page
+    drew is indistinguishable in the string from the markup the renderer
+    writes, and only the renderer knows which is which.
+    `to_marked_markdown_from_items_with_rects_and_page_count` returns the
+    same string as its unmarked sibling beside the byte offset of every
+    such character that is page text. Inside, those characters travel
+    through the cleanup passes as Unicode noncharacters and are put back
+    at the end; `MarkdownOptions.mark_literals` turns that on and no other
+    entry point sets it. The one pass that read a drawn `<` as text, the
+    URL matcher, treats its stand-in the same way.
 
 ## Patches that change what the crate does
 
@@ -116,6 +129,13 @@ Some patches go further than visibility, because the service could not be
 made safe or correct from outside the crate. Each is written up with its
 reasons in `docs/capture-deferrals.md`.
 
+- **The whole-document pipeline says why it returned no text**
+  (`src/lib.rs`). `process_document` returned `markdown: None` and `Ok` when
+  extraction failed on a mixed document (`.ok()` dropped the error), when a
+  mixed document's garbage text reclassified it as scanned, when a text
+  document's text was garbage, and when every page used glyph-id fonts. The
+  result now carries `text_withheld: Option<TextWithheld>` naming which, with
+  the extraction error kept in `ExtractionFailed`.
 - **Symbol soup is garbled text** (`src/text_quality.rs`). A page whose
   characters are mostly rare ASCII symbols (glyph codes passed through by a
   font with no ToUnicode CMap) is SUSPECTED_GARBLED, which the letter
@@ -146,6 +166,9 @@ reasons in `docs/capture-deferrals.md`.
   rendered. A run with no hull is never dropped, nor is one continuing an
   on-page line pen to pen on the same baseline. A page whose runs are an
   adopted OCR layer is left alone.
+  Every text run and image either clip drops is counted per page on
+  `OcrLayerExtraction.off_page_runs`, so a caller can say the page carried
+  more than came back; it used to be a debug log.
 - **Horizontal scaling is applied** (`src/extractor/content_stream.rs`,
   `src/extractor/xobjects.rs`). `Tz` was never read, so a run set at 50 Tz
   advanced twice as far as drawn and every TJ offset after it landed twice
@@ -153,6 +176,26 @@ reasons in `docs/capture-deferrals.md`.
   spacing and every TJ offset, in both walkers, and is saved and restored
   with q and Q. A Form XObject starts in its caller's Tz, Tc and Tw, as
   the graphics state it runs in says.
+- **A scanned verdict reads every page** (`src/detector.rs`, `src/lib.rs`).
+  Detection samples eight pages, and a text or mixed verdict is checked
+  page by page afterwards, but a scanned one was given from the sample
+  alone: it listed every page for OCR and turned extraction off, so a
+  born-digital page outside the sample lost its text layer. When the
+  sample finds no text page, every other page is now read before the
+  verdict, so a text page anywhere makes the document `Mixed`.
+  `PdfProcessResult` carries detection's `pages_sampled` and
+  `pages_with_text`.
+- **An object stream past the limit is refused, not skipped**
+  (`src/guard.rs`, `src/lib.rs`). lopdf 0.44 steps over an object stream
+  that would inflate past `max_decompressed_size` and drops every object
+  packed in it, with no error, while a content stream past the same
+  ceiling interrupts the run. After a load, a cross-reference entry that
+  places an object in an object stream with that object missing sends the
+  file through a second load that keeps object streams undecoded; a stream
+  that lost objects and decodes past the ceiling then fails the load with
+  `Interrupt::DecompressionLimit`. One that fails to decode for another
+  reason is left to lopdf's repair, and one no entry points into loses
+  nothing and is not reported.
 - **Decoding is bounded** (`src/guard.rs`, and every decoding call site).
   Every stream the crate decodes goes through the guard module, which holds
   it to a per-stream ceiling and a per-run budget, loads documents with the
@@ -166,6 +209,48 @@ reasons in `docs/capture-deferrals.md`.
   ZWNJ, ZWJ and the word joiner are source characters and pass through
   `expand_ligatures`, and a kerning gap next to one does not become a word
   space. The soft hyphen and the byte-order mark are still removed.
+- **A page nobody could read is not a scan** (`src/detector.rs`,
+  `src/guard.rs`, `src/lib.rs`, a direct `flate2` dependency). Detection
+  counted a page whose `/Contents` was missing, not a stream, or would not
+  decode exactly like a page with nothing drawn on it, and zero text
+  operators fell through to `Scanned` at 0.9. A document whose page tree
+  reaches no page is now `PdfError::Parse`, and so is one none of whose
+  pages could be read (the sample is widened to every page before giving
+  up). A page with missing or damaged content is left out of the
+  classification counts, always lands in `pages_needing_ocr`, and carries
+  the new reason `OCR_REASON_UNREADABLE_CONTENT` ahead of any other. To see
+  damage lopdf hides (it returns whatever inflated before a corrupt Flate
+  stream as if it were the whole), `guard::inflate_checked` re-runs a
+  `FlateDecode` stream through `flate2` and reports invalid data, or data
+  that ends with more than a checksum's worth of bytes after it. A missing
+  end marker or a wrong checksum alone is not reported: real writers
+  produce both and every reader accepts them.
+
+- **A walk that stops short says so** (`src/types.rs`,
+  `src/extractor/xobjects.rs`, `src/extractor/content_stream.rs`,
+  `src/extractor/content_decode.rs`, `src/extractor/mod.rs`). A page
+  whose content stream passes the operator cap, a page whose forms pass
+  the per-page budget or the depth cap, a `Do` of an XObject entry that
+  names no readable stream, and a content stream lopdf stops parsing at a
+  stray token with operators after it were each walked partway or not at
+  all, with at most a `log::warn!`. The walk now records each as a
+  `WalkTruncation` in the page's `FormWalkBudget`, and
+  `OcrLayerExtraction.truncated_pages` carries them per page.
+  `decode_content_bounded` parses strictly first and, only when that
+  fails, leniently, counting operators to tell lost operators from
+  trailing junk.
+
+- **The gid-glyph verdict follows the fonts a page uses, and reaches the
+  OCR-layer entry point** (`src/extractor/fonts.rs`,
+  `src/extractor/content_stream.rs`, `src/extractor/xobjects.rs`,
+  `src/extractor/mod.rs`, `src/types.rs`). A page was "gid-encoded" when
+  any font in its resources named glyphs `/gidNNNNN` without a ToUnicode
+  CMap for them, so a resource dictionary shared across pages convicted
+  every page, and text such a font drew inside a Form XObject convicted
+  none. `build_font_encodings` now names the fonts, and the walk sets the
+  flag when a show operator in one of them adds a run, on the page or in
+  any form it invokes. `extract_text_with_positions_rects_and_forms_mem_with_ocr_layer`
+  dropped the verdict; `OcrLayerExtraction.gid_encoded_pages` carries it.
 
 ## How the patches are kept auditable
 
