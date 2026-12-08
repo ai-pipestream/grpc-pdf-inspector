@@ -28,7 +28,7 @@ pdf-inspector = { path = "vendor/pdf-inspector" }
 # re-export the lopdf it parses with, so reading them means parsing the
 # buffer again here. That is what `emit_metadata` costs, and why it is
 # opt-in.
-lopdf = "0.47"
+lopdf = "0.48"
 # The facade the vendored parser logs through; `src/logging.rs` is the
 # backend that writes its records to standard error.
 log = "0.4"
