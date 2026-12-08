@@ -7,9 +7,8 @@ readme = "README.md"
 keywords = ["pdf", "grpc", "streaming", "classification", "markdown"]
 categories = ["parsing", "network-programming"]
 edition = "2024"
-# tonic 0.14 and tonic-prost 0.14 both declare 1.88; nothing else here is
-# newer, so the transport sets the floor.
-rust-version = "1.88"
+# aes 0.9 declares 1.89, the highest in the dependency graph.
+rust-version = "1.89"
 publish = false # Server binary; not a library for crates.io.
 
 [dependencies]
@@ -33,16 +32,16 @@ lopdf = "0.48"
 # The facade the vendored parser logs through; `src/logging.rs` is the
 # backend that writes its records to standard error.
 log = "0.4"
-prost = "0.14.4"
+prost = "0.14.6"
 # `google.protobuf.Value`, which the vendored document schema uses for the
 # `BaseMeta.custom_fields` escape hatch the Document fold writes into.
-prost-types = "0.14.4"
-tokio = { version = "1.53.1", features = ["full"] }
+prost-types = "0.14.6"
+tokio = { version = "1.54.1", features = ["full"] }
 tokio-stream = { version = "0.1.19", features = ["sync"] }
-tonic = { version = "0.14.6", features = ["gzip", "zstd"] }
-tonic-health = "0.14.6"
-tonic-prost = "0.14.6"
-tonic-reflection = "0.14.6"
+tonic = { version = "0.14.9", features = ["gzip", "zstd"] }
+tonic-health = "0.14.9"
+tonic-prost = "0.14.9"
+tonic-reflection = "0.14.9"
 
 [dev-dependencies]
 # Tests author every PDF fixture in memory with the same library the
