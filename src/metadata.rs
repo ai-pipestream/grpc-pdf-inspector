@@ -803,7 +803,7 @@ fn number(dict: &Dictionary, key: &[u8]) -> Option<u32> {
 fn as_f64(object: &Object) -> Option<f64> {
     match object {
         Object::Integer(value) => Some(*value as f64),
-        Object::Real(value) => Some(f64::from(*value)),
+        Object::Real(value) => Some(*value),
         _ => None,
     }
 }
