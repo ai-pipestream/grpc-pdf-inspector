@@ -212,7 +212,7 @@ pub(crate) fn detect_from_document(
     page_count: u32,
     config: &DetectionConfig,
 ) -> Result<PdfTypeResult, PdfError> {
-    let pages = doc.get_pages();
+    let pages = crate::page_tree::pages(doc);
     let total_pages = pages.len() as u32;
     // Nothing below can classify a document it has no page of. The chain
     // of ratios would fall through to "no text operators, so a scan", an
