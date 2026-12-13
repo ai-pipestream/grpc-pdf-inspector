@@ -107,3 +107,45 @@ async fn a_page_label_range_starting_near_the_top_stays_a_label() {
         .expect("a sane label range parses");
     assert_eq!(common::metadata(&events).pages[0].label, "aa");
 }
+
+#[tokio::test]
+async fn a_page_label_range_ends_at_the_page_count() {
+    let harness = common::start().await;
+    let mut doc = lopdf::Document::load_mem(&common::labelled_pdf(1, "r", 1)).expect("reload");
+    let labels_id = doc
+        .catalog()
+        .expect("catalog")
+        .get(b"PageLabels")
+        .expect("PageLabels")
+        .as_reference()
+        .expect("PageLabels reference");
+    let nums = doc
+        .get_dictionary_mut(labels_id)
+        .expect("PageLabels dictionary")
+        .get_mut(b"Nums")
+        .expect("Nums")
+        .as_array_mut()
+        .expect("Nums array");
+    nums.push(lopdf::Object::Integer(i64::from(u32::MAX)));
+    nums.push(lopdf::Object::Dictionary(lopdf::dictionary! { "S" => "D" }));
+    let mut pdf = Vec::new();
+    doc.save_to(&mut pdf).expect("serialize");
+    assert!(pdf.len() < 2048, "{} bytes", pdf.len());
+
+    let started = Instant::now();
+    let events = harness
+        .parse(
+            &pdf,
+            pb::PdfOptions {
+                mode: pb::ProcessMode::DetectOnly.into(),
+                emit_metadata: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("bounded page labels parse");
+    assert!(started.elapsed() < BUDGET, "{:?}", started.elapsed());
+    let pages = &common::metadata(&events).pages;
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].label, "i");
+}

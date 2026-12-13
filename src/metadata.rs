@@ -646,10 +646,14 @@ impl<'a> Reader<'a> {
         ranges.sort_by_key(|(start, _)| *start);
 
         let mut labels = HashMap::new();
+        let page_count = self.page_ids.len() as u32;
         for (index, (start, spec)) in ranges.iter().enumerate() {
+            if *start >= page_count {
+                continue;
+            }
             let end = ranges
                 .get(index + 1)
-                .map_or(self.page_ids.len() as u32, |(next, _)| *next);
+                .map_or(page_count, |(next, _)| (*next).min(page_count));
             let prefix = text_of(spec, b"P").unwrap_or_default();
             let style = spec
                 .get(b"S")
