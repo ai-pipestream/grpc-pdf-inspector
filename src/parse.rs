@@ -187,6 +187,8 @@ struct Events<'a> {
     fold: Option<DocumentFold>,
     /// Whether each page's share of the fold goes out after its `page`.
     page_documents: bool,
+    /// Whether any page reached the fold without producing a slice.
+    unsliced_pages: bool,
 }
 
 impl<'a> Events<'a> {
@@ -196,6 +198,7 @@ impl<'a> Events<'a> {
             sink,
             fold: (emit_document || emit_page_documents).then(DocumentFold::new),
             page_documents: emit_page_documents,
+            unsliced_pages: false,
         }
     }
 
@@ -204,7 +207,7 @@ impl<'a> Events<'a> {
     fn send_page(&mut self, page: pb::PageMarkdown) -> Result<(), Abort> {
         let page_no = page.page_no;
         let mark = self.fold.as_ref().map(DocumentFold::mark);
-        self.send(pb::parse_pdf_response::Event::Page(page))?;
+        self.route(pb::parse_pdf_response::Event::Page(page), true)?;
         if !self.page_documents {
             return Ok(());
         }
@@ -222,6 +225,9 @@ impl<'a> Events<'a> {
 
     /// Put an event on the wire, and through the fold on its way.
     fn send(&mut self, event: pb::parse_pdf_response::Event) -> Result<(), Abort> {
+        if matches!(event, pb::parse_pdf_response::Event::Page(_)) {
+            self.unsliced_pages = true;
+        }
         self.route(event, true)
     }
 
@@ -911,16 +917,17 @@ fn parse(
             ),
         });
     }
+    let unsliced_pages = events.unsliced_pages;
     if options.emit_document
         && let Some(fold) = events.fold.as_mut()
     {
-        // A caller that took every item from the slices asked for the
-        // rest of the Document only, so no item crosses the wire twice.
-        let document = if options.emit_page_documents && options.document_without_items {
-            fold.take_without_items()
-        } else {
-            fold.take()
-        };
+        // Items may be left out only when every page produced a slice.
+        let document =
+            if options.emit_page_documents && options.document_without_items && !unsliced_pages {
+                fold.take_without_items()
+            } else {
+                fold.take()
+            };
         sink.send(pb::parse_pdf_response::Event::Document(document))?;
     }
     sink.send(pb::parse_pdf_response::Event::Status(pb::ParseStatus {

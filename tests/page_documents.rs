@@ -324,6 +324,31 @@ async fn document_without_items_leaves_the_items_to_the_slices() {
 }
 
 #[tokio::test]
+async fn document_without_items_keeps_items_on_the_password_fallback() {
+    let harness = common::start().await;
+    let events = harness
+        .parse(
+            &common::owner_protected_pdf("Protected", "PASSWORDMARK"),
+            pb::PdfOptions {
+                password: "not-the-password".to_owned(),
+                document_without_items: true,
+                ..rich(true)
+            },
+        )
+        .await
+        .expect("the encrypted document should parse");
+    assert!(
+        page_documents(&events).is_empty(),
+        "the whole-document fallback emits no page slices"
+    );
+    let document = common::documents(&events)[0];
+    assert!(
+        !document.texts.is_empty(),
+        "the document keeps the items no slice carried"
+    );
+}
+
+#[tokio::test]
 async fn document_without_items_needs_the_slices() {
     let harness = common::start().await;
     let pdf = common::text_pdf(2, 40, "no-slices");
