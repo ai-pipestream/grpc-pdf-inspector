@@ -13,7 +13,7 @@
 # buf.gen.yaml) and the generated Rust is checked in, so the image build needs
 # a Rust toolchain and nothing else.
 # ---------------------------------------------------------------------------
-FROM dhi.io/rust:1@sha256:ced2798b2c95e8cb814b6b0fb7eff29de1fac534076f2c103fdb99af6a71143c AS builder
+FROM dhi.io/rust:1@sha256:4a2ecb5f4d70e033528729df04b50ed379ec6ee45211c70bda69fbeec65ee938 AS builder
 
 # The hardened toolchain image runs as a nonroot user; the build needs to
 # write only under /src and the cargo home, so give it a writable workspace.
@@ -42,7 +42,7 @@ RUN cargo build --release --locked
 # (`grpc.health.v1.Health/Check`, which this server registers) rather than a
 # Dockerfile HEALTHCHECK, because there is no shell here to run one with.
 # ---------------------------------------------------------------------------
-FROM dhi.io/debian-base:trixie-debian13@sha256:80a0897e009a3950d7f3dbe706bc793757a2116152bf8ffeddcb3dff464df0f1
+FROM dhi.io/debian-base:trixie-debian13@sha256:e9edc9965b27540d5cf9e5033a4ce4f973aa6a4530ee453334af62e87cf5ad04
 
 COPY --from=builder /src/target/release/grpc-pdf-inspector /usr/local/bin/grpc-pdf-inspector
 
