@@ -40,6 +40,7 @@ pub mod rendered_table;
 pub mod service;
 pub mod spans;
 pub mod structure;
+pub mod table_grid;
 pub mod tables;
 
 pub use limits::{InvalidLimit, Limits};
