@@ -87,7 +87,9 @@ use crate::literal::Shielded;
 use crate::page_runs::{Located, PageRuns, Picture, page_ref};
 use crate::proto::ai::pipestream::document::v1 as doc;
 use crate::proto::v1 as pb;
+use crate::rendered_table::RenderedRows;
 use crate::structure;
+use crate::table_grid::{grid_data, outside_extent, rows_data};
 use crate::{COLLECTOR, PARSER, VERSION};
 
 /// Value of `Document.schema_name`: the identifier of the upstream schema
@@ -278,6 +280,24 @@ impl DocumentFold {
         self.open_list = None;
         self.internal_links.clear();
         std::mem::replace(&mut self.document, Self::new().document)
+    }
+
+    /// Finish the fragment and take it without its items: the
+    /// document-wide fields, the `pages` map and the two root groups'
+    /// children, with the `texts`, `tables`, `pictures` and `groups` arenas
+    /// empty. The fold is empty afterwards.
+    ///
+    /// This is the `document` event for a caller that already has every
+    /// item from the [`page_document`](Self::page_document) slices: the
+    /// root groups' children keep the refs the slices' items carry, so the
+    /// slices' arenas, concatenated in order, are the arenas left out here.
+    pub fn take_without_items(&mut self) -> doc::Document {
+        let mut document = self.take();
+        document.texts = Vec::new();
+        document.tables = Vec::new();
+        document.pictures = Vec::new();
+        document.groups = Vec::new();
+        document
     }
 
     /// Where the fold stands now, so the items the next page adds can be
@@ -960,66 +980,106 @@ impl DocumentFold {
     ///
     /// The detector found the grid; the renderer printed pipe characters;
     /// this puts the grid back. The grid is the one on this page that is
-    /// the same table ([`matching_grid`]); when there is none, because no
+    /// the same table ([`matching_grid`]). When there is none, because no
     /// detector reported this table or because the stream carried no
-    /// grids, the pipe characters are kept as a paragraph, which is what
-    /// they were before.
+    /// grids, the renderer's own rows are the grid
+    /// ([`RenderedRows`]): a table is never folded as a paragraph of pipe
+    /// characters.
     fn on_table(&mut self, text: &str, page_no: u32, located: Located) {
         self.close_list();
+        let rendered = RenderedRows::parse(text);
         let region = self
             .detected_tables
             .as_mut()
             .filter(|tables| tables.page_no == page_no)
             .and_then(|tables| {
-                matching_grid(&tables.tables, text, located.bbox.as_ref())
+                matching_grid(&tables.tables, rendered.as_ref(), located.bbox.as_ref())
                     .map(|index| tables.tables.remove(index))
             });
-        let Some(region) = region else {
+        if let Some(region) = region {
+            let bbox = region
+                .bbox
+                .as_ref()
+                .map(bounding_box)
+                .or(located.bbox.clone());
+            let outside = outside_extent(located.bbox, bbox.clone());
+            let kind = pb::TableKind::try_from(region.kind).unwrap_or(pb::TableKind::Unspecified);
+            // A table of contents is navigation rather than data, and the
+            // detector says which it found.
+            let label = if kind == pb::TableKind::Contents {
+                doc::DocItemLabel::DocumentIndex
+            } else {
+                doc::DocItemLabel::Table
+            };
+            self.push_table(table_data(&region), label, page_no, bbox);
+            self.push_rows_outside(text, &region, page_no, outside);
+        } else if let Some(rendered) = rendered {
+            self.push_table(
+                rendered_table_data(&rendered),
+                doc::DocItemLabel::Table,
+                page_no,
+                located.bbox,
+            );
+        } else {
+            // Pipes and dashes with no cell text in them: nothing tabular
+            // was printed, and the characters are all there is to keep.
             self.push_text(text, page_no, Kind::Paragraph, located);
-            return;
-        };
+        }
+    }
+
+    /// Append one table under the current parent.
+    fn push_table(
+        &mut self,
+        data: doc::TableData,
+        label: doc::DocItemLabel,
+        page_no: u32,
+        bbox: Option<doc::BoundingBox>,
+    ) {
         let parent = self.current_parent();
         let self_ref = format!("#/tables/{}", self.document.tables.len());
-        let bbox = region.bbox.as_ref().map(bounding_box).or(located.bbox);
-        let kind = pb::TableKind::try_from(region.kind).unwrap_or(pb::TableKind::Unspecified);
         self.document.tables.push(doc::TableItem {
             self_ref: self_ref.clone(),
             parent: Some(reference(&parent)),
             content_layer: doc::ContentLayer::Body as i32,
-            // A table of contents is navigation rather than data, and the
-            // detector says which it found.
-            label: if kind == pb::TableKind::Contents {
-                doc::DocItemLabel::DocumentIndex
-            } else {
-                doc::DocItemLabel::Table
-            } as i32,
+            label: label as i32,
             prov: provenance(page_no, bbox),
-            data: Some(table_data(&region)),
+            data: Some(data),
             source: vec![doc::SourceType {
                 source: Some(doc::source_type::Source::Collector(self.source.clone())),
             }],
             ..doc::TableItem::default()
         });
         self.link_child(&parent, &self_ref);
+    }
 
-        // The pipe block and the grid come out of two detectors, and a
-        // match on half of either says they are the same table, not that
-        // they hold the same rows. Rows of the block the grid does not
-        // have are the page's content all the same: they follow as a table
-        // of their own, with no cell boxes because no detector measured
-        // them, and the trailer counts the split.
-        let missing = rows_outside(text, &region);
+    /// Append the rows of a pipe block that its matched grid does not hold.
+    ///
+    /// The pipe block and the grid come out of two detectors, and a match
+    /// on half of either says they are the same table, not that they hold
+    /// the same rows. Rows of the block the grid does not have are the
+    /// page's content all the same: they follow as a table of their own,
+    /// with no cell boxes because no detector measured them, and the
+    /// trailer counts the split.
+    fn push_rows_outside(
+        &mut self,
+        text: &str,
+        region: &pb::TableRegion,
+        page_no: u32,
+        bbox: Option<doc::BoundingBox>,
+    ) {
+        let missing = rows_outside(text, region);
         if missing.is_empty() {
             return;
         }
         self.rows_outside_grid.push(page_no);
+        let parent = self.current_parent();
         let self_ref = format!("#/tables/{}", self.document.tables.len());
         self.document.tables.push(doc::TableItem {
             self_ref: self_ref.clone(),
             parent: Some(reference(&parent)),
             content_layer: doc::ContentLayer::Body as i32,
             label: doc::DocItemLabel::Table as i32,
-            prov: provenance(page_no, None),
+            prov: provenance(page_no, bbox),
             data: Some(rows_data(&missing)),
             source: vec![doc::SourceType {
                 source: Some(doc::source_type::Source::Collector(self.source.clone())),
@@ -1244,50 +1304,29 @@ impl Kind {
 /// the convention the renderer itself follows when it prints the grid as
 /// markdown; the detector reports no header row of its own.
 fn table_data(region: &pb::TableRegion) -> doc::TableData {
-    let columns = region
-        .rows
-        .iter()
-        .map(|row| row.cells.len())
-        .max()
-        .unwrap_or(0);
+    let rows: Vec<&[String]> = region.rows.iter().map(|row| row.cells.as_slice()).collect();
     let header_rows = usize::from(region.kind == pb::TableKind::Data as i32);
-    let mut cells = Vec::new();
-    let mut grid = Vec::new();
-    for (row_index, row) in region.rows.iter().enumerate() {
-        let mut row_cells = Vec::new();
-        for (column_index, text) in row.cells.iter().enumerate() {
-            // The box the detector cut and the page placed; a region
-            // that carries none (an older producer, or a table with no
-            // extent) is cut here from its boundaries, which is right
-            // only on a page shown as it was read.
-            let cell = doc::TableCell {
-                bbox: row
-                    .boxes
-                    .get(column_index)
-                    .map(bounding_box)
-                    .or_else(|| cell_bbox(region, row_index, column_index)),
-                row_span: 1,
-                col_span: 1,
-                start_row_offset_idx: i32::try_from(row_index).unwrap_or(i32::MAX),
-                end_row_offset_idx: i32::try_from(row_index + 1).unwrap_or(i32::MAX),
-                start_col_offset_idx: i32::try_from(column_index).unwrap_or(i32::MAX),
-                end_col_offset_idx: i32::try_from(column_index + 1).unwrap_or(i32::MAX),
-                text: text.clone(),
-                column_header: row_index < header_rows,
-                ..doc::TableCell::default()
-            };
-            row_cells.push(cell.clone());
-            cells.push(cell);
-        }
-        grid.push(doc::TableRow { cells: row_cells });
-    }
-    doc::TableData {
-        table_cells: cells,
-        num_rows: i32::try_from(region.rows.len()).unwrap_or(i32::MAX),
-        num_cols: i32::try_from(columns).unwrap_or(i32::MAX),
-        grid,
-        ..doc::TableData::default()
-    }
+    grid_data(&rows, header_rows, |row_index, column_index| {
+        // The box the detector cut and the page placed; a region that
+        // carries none (an older producer, or a table with no extent) is
+        // cut here from its boundaries, which is right only on a page
+        // shown as it was read.
+        region
+            .rows
+            .get(row_index)
+            .and_then(|row| row.boxes.get(column_index))
+            .map(bounding_box)
+            .or_else(|| cell_bbox(region, row_index, column_index))
+    })
+}
+
+/// The grid the renderer printed, when no detector reported it.
+///
+/// The renderer printed no cell boxes, so the cells have none; the table's
+/// own extent is the runs it was found in, on its provenance.
+fn rendered_table_data(rendered: &RenderedRows) -> doc::TableData {
+    let rows: Vec<&[String]> = rendered.rows.iter().map(Vec::as_slice).collect();
+    grid_data(&rows, rendered.header_rows, |_, _| None)
 }
 
 /// The rows of a pipe-syntax block, each as its non-empty cells, that a
@@ -1311,38 +1350,6 @@ fn rows_outside(block: &str, region: &pb::TableRegion) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// A table of plain rows: no boxes, no header, one cell per pipe cell.
-fn rows_data(rows: &[Vec<String>]) -> doc::TableData {
-    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let mut cells = Vec::new();
-    let mut grid = Vec::new();
-    for (row_index, row) in rows.iter().enumerate() {
-        let row_cells: Vec<doc::TableCell> = row
-            .iter()
-            .enumerate()
-            .map(|(column_index, text)| doc::TableCell {
-                row_span: 1,
-                col_span: 1,
-                start_row_offset_idx: i32::try_from(row_index).unwrap_or(i32::MAX),
-                end_row_offset_idx: i32::try_from(row_index + 1).unwrap_or(i32::MAX),
-                start_col_offset_idx: i32::try_from(column_index).unwrap_or(i32::MAX),
-                end_col_offset_idx: i32::try_from(column_index + 1).unwrap_or(i32::MAX),
-                text: text.clone(),
-                ..doc::TableCell::default()
-            })
-            .collect();
-        cells.extend(row_cells.iter().cloned());
-        grid.push(doc::TableRow { cells: row_cells });
-    }
-    doc::TableData {
-        table_cells: cells,
-        num_rows: i32::try_from(rows.len()).unwrap_or(i32::MAX),
-        num_cols: i32::try_from(columns).unwrap_or(i32::MAX),
-        grid,
-        ..doc::TableData::default()
-    }
-}
-
 /// The share of two boxes' overlap, or of two tables' cells, that makes a
 /// pipe block and a detected grid the same table.
 const SAME_TABLE: f64 = 0.5;
@@ -1357,10 +1364,12 @@ const SAME_TABLE: f64 = 0.5;
 /// a grid nothing matches is never forced onto the next block.
 fn matching_grid(
     grids: &[pb::TableRegion],
-    block: &str,
+    rendered: Option<&RenderedRows>,
     located: Option<&doc::BoundingBox>,
 ) -> Option<usize> {
-    let block_cells = pipe_cells(block);
+    let block_cells: Vec<&str> = rendered
+        .map(|rows| rows.filled_cells().collect())
+        .unwrap_or_default();
     let block_letters: String = block_cells.iter().map(|cell| letters(cell)).collect();
     let mut best: Option<(usize, f64)> = None;
     for (index, grid) in grids.iter().enumerate() {
@@ -1373,10 +1382,7 @@ fn matching_grid(
                     .flat_map(|row| row.cells.iter().map(String::as_str))
                     .collect();
                 let grid_letters: String = grid_cells.iter().map(|cell| letters(cell)).collect();
-                found_in(&grid_cells, &block_letters).min(found_in(
-                    &block_cells.iter().map(String::as_str).collect::<Vec<_>>(),
-                    &grid_letters,
-                ))
+                found_in(&grid_cells, &block_letters).min(found_in(&block_cells, &grid_letters))
             }
         };
         // The first of equally good matches, which is the first in
@@ -1386,12 +1392,6 @@ fn matching_grid(
         }
     }
     best.map(|(index, _)| index)
-}
-
-/// The cells of a pipe-syntax block, row by row, without the separator
-/// row and without empty cells.
-fn pipe_cells(block: &str) -> Vec<String> {
-    pipe_rows(block).into_iter().flatten().collect()
 }
 
 /// The rows of a pipe-syntax block, each as its non-empty cells, without
@@ -2322,6 +2322,19 @@ mod tests {
         for (index, table) in document.tables.iter().enumerate() {
             assert_eq!(table.self_ref, format!("#/tables/{index}"));
             refs.push(table.self_ref.clone());
+            // Every grid row holds num_cols cells: a short row is filled
+            // out with empty ones, never left ragged.
+            if let Some(data) = table.data.as_ref() {
+                for row in &data.grid {
+                    assert_eq!(
+                        row.cells.len(),
+                        usize::try_from(data.num_cols).unwrap_or(0),
+                        "{} has a grid row of {} cells",
+                        table.self_ref,
+                        row.cells.len()
+                    );
+                }
+            }
         }
         for (index, picture) in document.pictures.iter().enumerate() {
             assert_eq!(picture.self_ref, format!("#/pictures/{index}"));
@@ -3038,8 +3051,8 @@ mod tests {
     #[test]
     fn a_grid_no_pipe_block_matches_is_not_forced_onto_one() {
         // Only the ruled grid was detected, and the only pipe block is the
-        // borderless table: they are not the same table, so the block stays
-        // what the renderer printed rather than carrying the other table's
+        // borderless table: they are not the same table, so the block is
+        // folded from its own rows rather than carrying the other table's
         // cells, and the borderless table's words are not lost.
         let (ruled, _) = ruled_and_borderless();
         let mut fold = DocumentFold::new();
@@ -3050,8 +3063,15 @@ mod tests {
         }));
         fold.consume(&page(1, "| Year | Cards |\n| 1837 | Punched |\n"));
         let document = fold.take();
-        assert!(document.tables.is_empty(), "{:?}", first_cells(&document));
-        assert!(base_of(&document.texts[0]).text.contains("Punched"));
+        assert_eq!(document.tables.len(), 1);
+        assert_eq!(
+            rendered_cells(&document.tables[0]),
+            ["Year", "Cards", "1837", "Punched"]
+        );
+        assert!(
+            document.texts.is_empty(),
+            "no pipe characters left in a paragraph"
+        );
         assert_sound(&document);
     }
 
@@ -3072,18 +3092,74 @@ mod tests {
         // carries the same words as the first page's grid.
         fold.consume(&page(2, "| Year | Cards |\n| 1837 | Punched |\n"));
         let document = fold.take();
-        assert!(document.tables.is_empty(), "{:?}", first_cells(&document));
+        assert_eq!(document.tables.len(), 1, "{:?}", first_cells(&document));
+        let table = &document.tables[0];
+        assert_eq!(table.prov[0].page_no, 2);
+        assert!(
+            table
+                .data
+                .as_ref()
+                .expect("a grid")
+                .table_cells
+                .iter()
+                .all(|cell| cell.bbox.is_none()),
+            "the rendered grid carries no box borrowed from page 1's grid"
+        );
+        assert_sound(&document);
+    }
+
+    fn rendered_cells(table: &doc::TableItem) -> Vec<&str> {
+        table
+            .data
+            .as_ref()
+            .expect("a grid")
+            .table_cells
+            .iter()
+            .map(|cell| cell.text.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn pipe_characters_with_no_detected_grid_become_the_rendered_grid() {
+        let mut fold = DocumentFold::new();
+        fold.consume(&page(
+            1,
+            "|Year|Count|\n|---|---|\n|1843|7|\n|1844|a\\|b|\n",
+        ));
+        let document = fold.take();
+        assert!(
+            document.texts.is_empty(),
+            "no text item carries pipe syntax"
+        );
+        assert_eq!(document.tables.len(), 1, "nothing was lost either");
+        let table = &document.tables[0];
+        assert_eq!(table.label, doc::DocItemLabel::Table as i32);
+        assert_eq!(
+            rendered_cells(table),
+            ["Year", "Count", "1843", "7", "1844", "a|b"]
+        );
+        let data = table.data.as_ref().expect("a grid");
+        assert_eq!((data.num_rows, data.num_cols), (3, 2));
+        let headers: Vec<bool> = data
+            .table_cells
+            .iter()
+            .map(|cell| cell.column_header)
+            .collect();
+        assert_eq!(headers, [true, true, false, false, false, false]);
+        assert!(
+            data.table_cells.iter().all(|cell| cell.bbox.is_none()),
+            "no box was printed"
+        );
         assert_sound(&document);
     }
 
     #[test]
-    fn pipe_characters_with_no_detected_grid_stay_a_paragraph() {
+    fn a_pipe_block_with_no_cell_text_stays_what_it_printed() {
         let mut fold = DocumentFold::new();
-        fold.consume(&page(1, "| Year | Count |\n| 1843 | 7 |\n"));
+        fold.consume(&page(1, "| | |\n|---|---|\n"));
         let document = fold.take();
-        assert!(document.tables.is_empty(), "nothing was detected");
-        assert_eq!(document.texts.len(), 1, "so nothing was lost either");
-        assert!(base_of(&document.texts[0]).text.contains('|'));
+        assert!(document.tables.is_empty());
+        assert_eq!(document.texts.len(), 1);
         assert_sound(&document);
     }
 
