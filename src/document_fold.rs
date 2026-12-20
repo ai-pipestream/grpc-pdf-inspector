@@ -89,6 +89,7 @@ use crate::proto::ai::pipestream::document::v1 as doc;
 use crate::proto::v1 as pb;
 use crate::rendered_table::RenderedRows;
 use crate::structure;
+use crate::table_grid::{grid_data, outside_extent, rows_data};
 use crate::{COLLECTOR, PARSER, VERSION};
 
 /// Value of `Document.schema_name`: the identifier of the upstream schema
@@ -978,7 +979,12 @@ impl DocumentFold {
                     .map(|index| tables.tables.remove(index))
             });
         if let Some(region) = region {
-            let bbox = region.bbox.as_ref().map(bounding_box).or(located.bbox);
+            let bbox = region
+                .bbox
+                .as_ref()
+                .map(bounding_box)
+                .or(located.bbox.clone());
+            let outside = outside_extent(located.bbox, bbox.clone());
             let kind = pb::TableKind::try_from(region.kind).unwrap_or(pb::TableKind::Unspecified);
             // A table of contents is navigation rather than data, and the
             // detector says which it found.
@@ -988,7 +994,7 @@ impl DocumentFold {
                 doc::DocItemLabel::Table
             };
             self.push_table(table_data(&region), label, page_no, bbox);
-            self.push_rows_outside(text, &region, page_no);
+            self.push_rows_outside(text, &region, page_no, outside);
         } else if let Some(rendered) = rendered {
             self.push_table(
                 rendered_table_data(&rendered),
@@ -1036,7 +1042,13 @@ impl DocumentFold {
     /// page's content all the same: they follow as a table of their own,
     /// with no cell boxes because no detector measured them, and the
     /// trailer counts the split.
-    fn push_rows_outside(&mut self, text: &str, region: &pb::TableRegion, page_no: u32) {
+    fn push_rows_outside(
+        &mut self,
+        text: &str,
+        region: &pb::TableRegion,
+        page_no: u32,
+        bbox: Option<doc::BoundingBox>,
+    ) {
         let missing = rows_outside(text, region);
         if missing.is_empty() {
             return;
@@ -1049,7 +1061,7 @@ impl DocumentFold {
             parent: Some(reference(&parent)),
             content_layer: doc::ContentLayer::Body as i32,
             label: doc::DocItemLabel::Table as i32,
-            prov: provenance(page_no, None),
+            prov: provenance(page_no, bbox),
             data: Some(rows_data(&missing)),
             source: vec![doc::SourceType {
                 source: Some(doc::source_type::Source::Collector(self.source.clone())),
@@ -1299,47 +1311,6 @@ fn rendered_table_data(rendered: &RenderedRows) -> doc::TableData {
     grid_data(&rows, rendered.header_rows, |_, _| None)
 }
 
-/// Rows of cell text as a `TableData`, every cell one row by one column.
-///
-/// The first `header_rows` rows are column headers, and `bbox` answers
-/// each cell's box by row and column.
-fn grid_data(
-    rows: &[&[String]],
-    header_rows: usize,
-    bbox: impl Fn(usize, usize) -> Option<doc::BoundingBox>,
-) -> doc::TableData {
-    let columns = rows.iter().map(|row| row.len()).max().unwrap_or(0);
-    let mut cells = Vec::new();
-    let mut grid = Vec::new();
-    for (row_index, row) in rows.iter().enumerate() {
-        let mut row_cells = Vec::new();
-        for (column_index, text) in row.iter().enumerate() {
-            let cell = doc::TableCell {
-                bbox: bbox(row_index, column_index),
-                row_span: 1,
-                col_span: 1,
-                start_row_offset_idx: i32::try_from(row_index).unwrap_or(i32::MAX),
-                end_row_offset_idx: i32::try_from(row_index + 1).unwrap_or(i32::MAX),
-                start_col_offset_idx: i32::try_from(column_index).unwrap_or(i32::MAX),
-                end_col_offset_idx: i32::try_from(column_index + 1).unwrap_or(i32::MAX),
-                text: text.clone(),
-                column_header: row_index < header_rows,
-                ..doc::TableCell::default()
-            };
-            row_cells.push(cell.clone());
-            cells.push(cell);
-        }
-        grid.push(doc::TableRow { cells: row_cells });
-    }
-    doc::TableData {
-        table_cells: cells,
-        num_rows: i32::try_from(rows.len()).unwrap_or(i32::MAX),
-        num_cols: i32::try_from(columns).unwrap_or(i32::MAX),
-        grid,
-        ..doc::TableData::default()
-    }
-}
-
 /// The rows of a pipe-syntax block, each as its non-empty cells, that a
 /// detected grid does not hold: rows whose cells' letters are not, by at
 /// least half, among the grid's. A row with no letters or digits at all is
@@ -1359,38 +1330,6 @@ fn rows_outside(block: &str, region: &pb::TableRegion) -> Vec<Vec<String>> {
                 && found_in(&cells, &grid_letters) < SAME_TABLE
         })
         .collect()
-}
-
-/// A table of plain rows: no boxes, no header, one cell per pipe cell.
-fn rows_data(rows: &[Vec<String>]) -> doc::TableData {
-    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let mut cells = Vec::new();
-    let mut grid = Vec::new();
-    for (row_index, row) in rows.iter().enumerate() {
-        let row_cells: Vec<doc::TableCell> = row
-            .iter()
-            .enumerate()
-            .map(|(column_index, text)| doc::TableCell {
-                row_span: 1,
-                col_span: 1,
-                start_row_offset_idx: i32::try_from(row_index).unwrap_or(i32::MAX),
-                end_row_offset_idx: i32::try_from(row_index + 1).unwrap_or(i32::MAX),
-                start_col_offset_idx: i32::try_from(column_index).unwrap_or(i32::MAX),
-                end_col_offset_idx: i32::try_from(column_index + 1).unwrap_or(i32::MAX),
-                text: text.clone(),
-                ..doc::TableCell::default()
-            })
-            .collect();
-        cells.extend(row_cells.iter().cloned());
-        grid.push(doc::TableRow { cells: row_cells });
-    }
-    doc::TableData {
-        table_cells: cells,
-        num_rows: i32::try_from(rows.len()).unwrap_or(i32::MAX),
-        num_cols: i32::try_from(columns).unwrap_or(i32::MAX),
-        grid,
-        ..doc::TableData::default()
-    }
 }
 
 /// The share of two boxes' overlap, or of two tables' cells, that makes a
@@ -2365,6 +2304,19 @@ mod tests {
         for (index, table) in document.tables.iter().enumerate() {
             assert_eq!(table.self_ref, format!("#/tables/{index}"));
             refs.push(table.self_ref.clone());
+            // Every grid row holds num_cols cells: a short row is filled
+            // out with empty ones, never left ragged.
+            if let Some(data) = table.data.as_ref() {
+                for row in &data.grid {
+                    assert_eq!(
+                        row.cells.len(),
+                        usize::try_from(data.num_cols).unwrap_or(0),
+                        "{} has a grid row of {} cells",
+                        table.self_ref,
+                        row.cells.len()
+                    );
+                }
+            }
         }
         for (index, picture) in document.pictures.iter().enumerate() {
             assert_eq!(picture.self_ref, format!("#/pictures/{index}"));
