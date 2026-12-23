@@ -27,6 +27,7 @@
 
 use std::collections::BTreeMap;
 
+use pdf_inspector::extractor::{ColumnRegion, detect_columns};
 use pdf_inspector::types::ItemType;
 use pdf_inspector::{PdfLine, PdfRect, TextItem};
 
@@ -41,6 +42,17 @@ mod rules;
 use corridors::{Gap, Scored, corridors, side_by_side};
 use rows::{Row, rows_inside, rows_of};
 use rules::{Cell, Rules, cell_groups, cells_of, grid_of, rule_families, rules_of};
+
+/// The most text a page may hold and still be judged, in bytes, and the most
+/// runs. The fullest of the pages this was fitted to and checked on holds
+/// 200 KB in 15,539 runs, and the one after it 29 KB in 3,110. Past these it
+/// is no page anyone reads, and what follows looks at its runs many times.
+const MAX_TEXT: usize = 1 << 20;
+const MAX_RUNS: usize = 20_000;
+
+/// The most candidates of one page that are measured. None of those pages
+/// has more than 105.
+const MAX_CANDIDATES: usize = 200;
 
 /// A box in the coordinates the runs are in.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -210,7 +222,8 @@ impl Candidate {
 /// `tools/table_pages` has the fit.
 #[must_use]
 pub fn holds_table(page: &Page<'_>) -> bool {
-    candidates(page).iter().any(Candidate::is_table)
+    Evidence::of(page)
+        .is_some_and(|evidence| evidence.candidates().any(|candidate| candidate.is_table()))
 }
 
 /// One page as the walk read it.
@@ -230,81 +243,120 @@ pub struct Page<'a> {
     pub height: f32,
 }
 
-/// Every candidate on the page, measured.
+/// Every candidate on the page, measured. A page with more text or more runs
+/// than any page people read has none.
 #[must_use]
 pub fn candidates(page: &Page<'_>) -> Vec<Candidate> {
-    let texts: Vec<&TextItem> = page
-        .items
-        .iter()
-        .filter(|item| matches!(item.item_type, ItemType::Text | ItemType::FormField))
-        .filter(|item| !item.text.trim().is_empty())
-        .collect();
-    if texts.len() < 2 || page.width <= 0.0 || page.height <= 0.0 {
-        return Vec::new();
-    }
-    let rules = rules_of(page);
-    let rows = rows_of(&texts, &rules.upright);
-    let cells = cells_of(&rows, &rules);
-    let columns = pdf_inspector::extractor::detect_columns(page.items, page.page_no, false);
-    let context = Context {
-        page,
-        rules: &rules,
-        cells: &cells,
-        page_rows: rows.len(),
-        columns: columns.len(),
-        images: page
-            .items
-            .iter()
-            .filter(|item| matches!(item.item_type, ItemType::Image))
-            .count(),
-    };
-
-    let mut out = Vec::new();
-    for group in side_by_side(corridors(&rows, page.width)) {
-        out.push(context.measure(&rows, &group, None));
-    }
-    // A table inside one column of a page has other text beside it, whose
-    // rows run into its own when the page is read as a whole.
-    if columns.len() >= 2 {
-        for column in &columns {
-            let inside: Vec<&TextItem> = texts
-                .iter()
-                .copied()
-                .filter(|item| {
-                    let centre = item.x + item.width / 2.0;
-                    centre >= column.x_min - 2.0 && centre <= column.x_max + 2.0
-                })
-                .collect();
-            let rows = rows_of(&inside, &rules.upright);
-            for group in side_by_side(corridors(&rows, page.width)) {
-                out.push(context.measure(&rows, &group, None));
-            }
-        }
-    }
-    let boxes = cell_groups(&cells)
-        .into_iter()
-        .chain(rule_families(&rules.level));
-    for bounds in boxes {
-        let inside = rows_inside(&rows, &bounds);
-        // One line between two rules is a running head, a page number or an
-        // underlined title.
-        if inside.len() < 2 {
-            continue;
-        }
-        let found = corridors(&inside, page.width);
-        out.push(context.measure(&inside, &found, Some(bounds)));
-    }
-    out
+    Evidence::of(page).map_or_else(Vec::new, |evidence| evidence.candidates().collect())
 }
 
-/// What every candidate of a page is measured against.
-struct Context<'a> {
+/// What a page shows, read once for all its candidates.
+struct Evidence<'a> {
     page: &'a Page<'a>,
-    rules: &'a Rules,
-    cells: &'a [Cell],
-    page_rows: usize,
-    columns: usize,
+    texts: Vec<&'a TextItem>,
+    rows: Vec<Row>,
+    rules: Rules,
+    cells: Vec<Cell>,
+    columns: Vec<ColumnRegion>,
     images: usize,
+}
+
+impl<'a> Evidence<'a> {
+    /// `None` when the page has nothing to judge, or more than can be judged
+    /// in the time a page may take.
+    fn of(page: &'a Page<'a>) -> Option<Self> {
+        let placed = |item: &&TextItem| {
+            [item.x, item.y, item.width, item.height, item.font_size]
+                .iter()
+                .all(|number| number.is_finite())
+        };
+        let texts: Vec<&TextItem> = page
+            .items
+            .iter()
+            .filter(|item| matches!(item.item_type, ItemType::Text | ItemType::FormField))
+            .filter(|item| !item.text.trim().is_empty())
+            .filter(placed)
+            .collect();
+        let has_size = |side: f32| side.is_finite() && side > 0.0;
+        if texts.len() < 2 || !has_size(page.width) || !has_size(page.height) {
+            return None;
+        }
+        let bytes: usize = texts.iter().map(|item| item.text.len()).sum();
+        if texts.len() > MAX_RUNS || bytes > MAX_TEXT {
+            return None;
+        }
+        let rules = rules_of(page);
+        let rows = rows_of(&texts, &rules.upright);
+        // One string can be cut into many runs.
+        if rows.iter().map(|row| row.runs.len()).sum::<usize>() > MAX_RUNS {
+            return None;
+        }
+        Some(Self {
+            page,
+            cells: cells_of(&rows, &rules),
+            columns: detect_columns(page.items, page.page_no, false),
+            images: page
+                .items
+                .iter()
+                .filter(|item| matches!(item.item_type, ItemType::Image))
+                .count(),
+            texts,
+            rows,
+            rules,
+        })
+    }
+
+    /// The page's candidates. Each is measured when it is asked for, so a
+    /// caller that stops at the first table pays for no more.
+    fn candidates(&self) -> impl Iterator<Item = Candidate> {
+        // A table inside one column of a page has other text beside it, whose
+        // rows run into its own when the page is read as a whole.
+        let columns = if self.columns.len() >= 2 {
+            &self.columns[..]
+        } else {
+            &[]
+        };
+        self.between_gaps(&self.rows)
+            .chain(columns.iter().flat_map(|column| {
+                let inside: Vec<&TextItem> = self
+                    .texts
+                    .iter()
+                    .copied()
+                    .filter(|item| {
+                        let centre = item.x + item.width / 2.0;
+                        centre >= column.x_min - 2.0 && centre <= column.x_max + 2.0
+                    })
+                    .collect();
+                let rows = rows_of(&inside, &self.rules.upright);
+                let found = self.between_gaps(&rows).take(MAX_CANDIDATES);
+                found.collect::<Vec<_>>()
+            }))
+            .chain(std::iter::once_with(|| self.between_rules()).flatten())
+            .take(MAX_CANDIDATES)
+    }
+
+    /// The candidates that gaps between runs give away.
+    fn between_gaps(&self, rows: &[Row]) -> impl Iterator<Item = Candidate> {
+        side_by_side(corridors(rows, self.page.width))
+            .into_iter()
+            .map(move |group| self.measure(rows, &group, None))
+    }
+
+    /// The candidates that printed rules give away.
+    fn between_rules(&self) -> impl Iterator<Item = Candidate> {
+        cell_groups(&self.cells)
+            .into_iter()
+            .chain(rule_families(&self.rules.level))
+            .filter_map(|bounds| {
+                let inside = rows_inside(&self.rows, &bounds);
+                // One line between two rules is a running head, a page number
+                // or an underlined title.
+                (inside.len() >= 2).then(|| {
+                    let found = corridors(&inside, self.page.width);
+                    self.measure(&inside, &found, Some(bounds))
+                })
+            })
+    }
 }
 
 /// Counts as measures. A page cannot hold enough of anything to lose
@@ -327,7 +379,7 @@ fn median(mut values: Vec<f32>, otherwise: f32) -> f32 {
     values[values.len() / 2]
 }
 
-impl Context<'_> {
+impl Evidence<'_> {
     /// Measure one candidate. Its box is `given`, or the extent of its own
     /// gaps' runs.
     fn measure(&self, rows: &[Row], corridors: &[Scored], given: Option<Bounds>) -> Candidate {
@@ -336,11 +388,7 @@ impl Context<'_> {
         let inside: Vec<&Row> = rows
             .iter()
             .filter(|row| row.y <= bounds.top + 0.5 && row.y >= bounds.bottom - 0.5)
-            .filter(|row| {
-                row.runs
-                    .iter()
-                    .any(|run| run.x0 < bounds.right && run.x1 > bounds.left)
-            })
+            .filter(|row| row.covers(bounds.left, bounds.right))
             .collect();
         let font = median(inside.iter().map(|row| row.size).collect(), 10.0);
         let pitch = median(
@@ -421,8 +469,8 @@ impl Context<'_> {
         set(Measure::Cells, count(cells.len()));
         set(Measure::CellCols, count(cell_cols));
         set(Measure::CellRows, count(cell_rows));
-        set(Measure::PageRows, count(self.page_rows));
-        set(Measure::Columns, count(self.columns));
+        set(Measure::PageRows, count(self.rows.len()));
+        set(Measure::Columns, count(self.columns.len()));
         set(Measure::Images, count(self.images));
         Candidate { bounds, measures }
     }
@@ -570,5 +618,81 @@ mod tests {
         };
         assert!(candidates(&flat).is_empty());
         assert!(candidates(&page(&items[..1], &[])).is_empty());
+    }
+
+    #[test]
+    fn a_page_with_more_on_it_than_people_read_is_not_measured() {
+        let measured = |items: &[TextItem]| {
+            let tall = Page {
+                height: 12.0 * count(MAX_RUNS),
+                ..page(items, &[])
+            };
+            !candidates(&tall).is_empty()
+        };
+        let two_columns = |rows: usize| -> Vec<TextItem> {
+            let row = |at| [("Terrace", 72.0), ("128", 300.0)].map(|(text, x)| (text, x, at));
+            (0..rows)
+                .flat_map(row)
+                .map(|(text, x, at)| item(text, x, 12.0 * count(at)))
+                .collect()
+        };
+        assert!(measured(&two_columns(MAX_RUNS / 2)));
+        assert!(!measured(&two_columns(MAX_RUNS / 2 + 1)));
+
+        // The runs a string is cut into count as if each had been drawn.
+        let two_strings = |runs: usize| {
+            let text = "ab    ".repeat(runs / 2);
+            [item(&text, 72.0, 700.0), item(&text, 75.0, 688.0)]
+        };
+        assert!(measured(&two_strings(MAX_RUNS)));
+        assert!(!measured(&two_strings(MAX_RUNS + 2)));
+
+        let mut wordy = two_columns(6);
+        assert!(measured(&wordy));
+        wordy.push(item(&"a".repeat(MAX_TEXT), 72.0, 100.0));
+        assert!(!measured(&wordy));
+    }
+
+    #[test]
+    fn a_page_of_countless_little_grids_has_only_so_many_measured() {
+        let mut items = Vec::new();
+        let mut rects = Vec::new();
+        for grid in 0..MAX_CANDIDATES + 50 {
+            let (x, y) = (60.0 * count(grid % 20), 100.0 * count(grid / 20));
+            for y in [y, y + 20.0] {
+                items.push(item("ab", x + 5.0, y + 5.0));
+                rects.push(rect(x, y, 40.0, 20.0));
+            }
+        }
+        let sheet = Page {
+            width: 1200.0,
+            height: 1300.0,
+            ..page(&items, &rects)
+        };
+        assert_eq!(candidates(&sheet).len(), MAX_CANDIDATES);
+    }
+
+    #[test]
+    fn a_run_or_a_page_placed_nowhere_is_not_measured() {
+        let mut items = Vec::new();
+        for row in 0_u8..6 {
+            let y = 700.0 - 12.0 * f32::from(row);
+            items.extend([item("Terrace", 72.0, y), item("128", 300.0, y)]);
+        }
+        let whole = candidates(&page(&items, &[]));
+        assert_eq!(whole.len(), 1);
+        for nowhere in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let endless = Page {
+                width: nowhere,
+                ..page(&items, &[])
+            };
+            assert!(candidates(&endless).is_empty(), "{nowhere}");
+            let mut stray = items.clone();
+            stray.push(item("Terrace", nowhere, 700.0));
+            stray.push(item("Terrace", 72.0, nowhere));
+            let found = candidates(&page(&stray, &[]));
+            assert_eq!(found.len(), 1, "{nowhere}");
+            assert_eq!(found[0].measures, whole[0].measures, "{nowhere}");
+        }
     }
 }

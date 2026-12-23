@@ -70,12 +70,17 @@ impl<'a> GapList<'a> {
         let (mut from, mut to) = (gaps[start].left.x1, gaps[start].right.x0);
         let mut tail = gaps[start].row;
         for (row, below) in rows.iter().enumerate().skip(tail + 1) {
+            let above = &rows[tail];
+            let apart = above.y - below.y;
+            // No row from here down is in reach, whatever it is set in.
+            if apart > REACH * Row::LARGEST {
+                break;
+            }
             let (first, end) = (starts[row], starts[row + 1]);
             if first == end {
                 continue;
             }
-            let above = &rows[tail];
-            if above.y - below.y > REACH * above.size.max(below.size) {
+            if apart > REACH * above.size.max(below.size) {
                 break;
             }
             // The gaps left of the corridor are passed over at once.
@@ -100,7 +105,7 @@ impl<'a> GapList<'a> {
             // One row may run across it: a heading over part of the table.
             let across = rows[tail + 1..row]
                 .iter()
-                .filter(|row| row.runs.iter().any(|run| run.x0 < right && run.x1 > left))
+                .filter(|row| row.covers(left, right))
                 .count();
             if across > 1 {
                 break;
@@ -235,5 +240,24 @@ mod tests {
         assert_eq!(table(&items), 1);
         items.push(item(across, 72.0, 667.0));
         assert_eq!(table(&items), 2);
+    }
+
+    #[test]
+    fn a_gap_closes_where_the_text_stops_for_a_while() {
+        // Three rows, a blank stretch, and three rows more.
+        let found = |blank: f32| {
+            let mut items = Vec::new();
+            for row in 0_u8..6 {
+                let y = 700.0 - 12.0 * f32::from(row) - if row < 3 { 0.0 } else { blank };
+                items.push(item("Terrace", 72.0, y));
+                items.push(item("128", 300.0, y));
+            }
+            let texts: Vec<&TextItem> = items.iter().collect();
+            corridors(&rows_of(&texts, &[]), 612.0).len()
+        };
+        // The third row and the fourth are 33 points apart, then 35, and the
+        // type is 10 points high.
+        assert_eq!(found(21.0), 1);
+        assert_eq!(found(23.0), 2);
     }
 }

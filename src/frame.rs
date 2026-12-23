@@ -584,6 +584,17 @@ mod tests {
     }
 
     #[test]
+    fn a_page_is_read_the_way_its_text_runs_however_it_is_shown() {
+        for rotation in [0, 90, 180, 270] {
+            let sides = |turned| frame(rotation, LETTER, turned).layout_size();
+            assert_eq!(sides(false), (612.0, 792.0), "{rotation}");
+            assert_eq!(sides(true), (792.0, 612.0), "{rotation}");
+        }
+        let cropped = [36.0, 100.0, 432.0, 700.0];
+        assert_eq!(frame(0, cropped, true).layout_size(), (600.0, 396.0));
+    }
+
+    #[test]
     fn a_crop_box_moves_the_origin() {
         // The crop box `[36 0 432 396]`: a run at user space x = 100 is
         // 64 points from the left edge a reader sees.

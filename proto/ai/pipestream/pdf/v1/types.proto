@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Shared types for the PDF inspector: the per-call options, the three event
-// payloads that make up the response stream, and the server's advertised
-// limits.
-//
-// A PDF is either cheap to read or expensive to read, and the difference is
-// whether its pages carry a real text layer. This service exists to answer
-// that question in tens of milliseconds (`info`), and to stream the text
-// layer out page by page when there is one (`page` events). Pages without a
-// usable text layer are *reported* (`pages_needing_ocr`) so a caller can
-// route only those to a heavy OCR path; this server never OCRs.
+// Shared types for the PDF inspector: the per-call options, the payloads of
+// most of the events that make up the response stream, and the server's
+// advertised limits. What the server does with a PDF, and which event comes
+// when, is said in pdf_service.proto.
 
 syntax = "proto3";
 
@@ -213,17 +207,10 @@ message PdfOptions {
   // unless both flags are set. Default false.
   bool document_without_items = 14;
 
-  // Name the pages that look like they hold a table, as one `table_pages`
-  // event before the first page's events. Default false.
-  //
-  // This is a routing answer, for a caller that can read a table with
-  // something heavier than the detectors here and wants to send it only
-  // the pages worth it, while the rest are still being rendered. It says
-  // "there is a table here", not where its cells are: it names pages in
-  // whose tables `emit_tables` finds nothing, and now and then a page that
-  // has none. It is judged from where the extraction found the text and
-  // the rules, at a fraction of a millisecond a page. FULL mode only, and
-  // not with a password.
+  // Name the pages that look like they hold a table, in one `table_pages`
+  // event before the first page's events: a routing answer, whose worth
+  // and limits are described on `TablePages`. FULL mode only, and not with
+  // a password. Default false.
   bool report_table_pages = 15;
 }
 
@@ -296,13 +283,6 @@ message PageTables {
 
   // The tables, in reading order.
   repeated TableRegion tables = 2;
-}
-
-// TablePages names the pages that look like they hold a table.
-message TablePages {
-  // The pages, 1-indexed, in requested page order. Empty when no page
-  // looks like it holds one.
-  repeated uint32 pages = 1;
 }
 
 // Rect is an axis-aligned rectangle on the page as it is displayed.

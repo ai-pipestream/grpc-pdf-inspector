@@ -30,6 +30,9 @@ pub(super) struct Run {
     pub(super) after_leader: bool,
     /// A printed vertical rule parts it from the run before it.
     pub(super) after_rule: bool,
+    /// How far right the row has come with it. Not always its own right edge:
+    /// what a leader leads to can stand on top of the run before.
+    reach: f32,
 }
 
 impl Run {
@@ -62,12 +65,36 @@ impl Run {
     }
 }
 
-/// The runs on one baseline.
+/// The runs on one baseline, in order of their left edges.
 #[derive(Clone, Debug)]
 pub(super) struct Row {
     pub(super) y: f32,
     pub(super) size: f32,
     pub(super) runs: Vec<Run>,
+}
+
+impl Row {
+    /// The largest type size a row is taken to be set in, however large its
+    /// text says it is.
+    pub(super) const LARGEST: f32 = 40.0;
+
+    /// A row of `runs`, which stand in order of their left edges.
+    fn of(y: f32, size: f32, mut runs: Vec<Run>) -> Option<Self> {
+        let mut reach = f32::MIN;
+        for run in &mut runs {
+            reach = reach.max(run.x1);
+            run.reach = reach;
+        }
+        (!runs.is_empty()).then_some(Self { y, size, runs })
+    }
+
+    /// Whether any of its runs is between `left` and `right`.
+    pub(super) fn covers(&self, left: f32, right: f32) -> bool {
+        let before = self.runs.partition_point(|run| run.x0 < right);
+        self.runs[..before]
+            .last()
+            .is_some_and(|run| run.reach > left)
+    }
 }
 
 const fn is_leader(c: char) -> bool {
@@ -109,6 +136,7 @@ fn pieces(item: &TextItem, out: &mut Vec<Run>) {
             marks: tally(|c| is_mark(*c)),
             after_leader,
             after_rule: false,
+            reach: 0.0,
         });
     };
     while at < chars.len() {
@@ -150,6 +178,7 @@ fn pieces(item: &TextItem, out: &mut Vec<Run>) {
             marks: 0,
             after_leader: true,
             after_rule: false,
+            reach: 0.0,
         });
     }
 }
@@ -192,7 +221,7 @@ fn row_of(items: &[&TextItem], upright: &[Rule]) -> Option<Row> {
             .collect(),
         10.0,
     )
-    .clamp(3.0, 40.0);
+    .clamp(3.0, Row::LARGEST);
     let mut parts = Vec::new();
     for item in items {
         pieces(item, &mut parts);
@@ -226,7 +255,7 @@ fn row_of(items: &[&TextItem], upright: &[Rule]) -> Option<Row> {
         runs.push(part);
     }
     runs.retain(|run| run.chars > 0);
-    (!runs.is_empty()).then_some(Row { y, size, runs })
+    Row::of(y, size, runs)
 }
 
 /// The rows' runs that lie inside a box.
@@ -234,20 +263,11 @@ pub(super) fn rows_inside(rows: &[Row], bounds: &Bounds) -> Vec<Row> {
     rows.iter()
         .filter(|row| row.y > bounds.bottom - 1.0 && row.y < bounds.top)
         .filter_map(|row| {
-            let runs: Vec<Run> = row
-                .runs
-                .iter()
-                .copied()
-                .filter(|run| {
-                    let centre = run.centre();
-                    centre > bounds.left - 2.0 && centre < bounds.right + 2.0
-                })
-                .collect();
-            (!runs.is_empty()).then_some(Row {
-                y: row.y,
-                size: row.size,
-                runs,
-            })
+            let inside = row.runs.iter().copied().filter(|run| {
+                let centre = run.centre();
+                centre > bounds.left - 2.0 && centre < bounds.right + 2.0
+            });
+            Row::of(row.y, row.size, inside.collect())
         })
         .collect()
 }
@@ -297,6 +317,31 @@ mod tests {
         };
         assert_eq!(runs(&words, &[]), [1]);
         assert_eq!(runs(&words, &[rule]), [2]);
+    }
+
+    #[test]
+    fn a_row_covers_what_any_of_its_runs_does() {
+        // In order of their left edges, and some of them under others.
+        let spans = [
+            (0.0, 30.0),
+            (5.0, 10.0),
+            (12.0, 14.0),
+            (40.0, 90.0),
+            (45.0, 50.0),
+            (60.0, 61.0),
+            (120.0, 121.0),
+        ];
+        let mut found = Vec::new();
+        pieces(&item("ab", 0.0, 0.0), &mut found);
+        let runs = spans.map(|(x0, x1)| Run { x0, x1, ..found[0] });
+        let row = Row::of(700.0, 10.0, runs.to_vec()).expect("a row of runs");
+        for left in 0_u8..130 {
+            for right in left..130 {
+                let (left, right) = (f32::from(left), f32::from(right));
+                let expected = spans.iter().any(|(x0, x1)| *x0 < right && *x1 > left);
+                assert_eq!(row.covers(left, right), expected, "{left} to {right}");
+            }
+        }
     }
 
     #[test]

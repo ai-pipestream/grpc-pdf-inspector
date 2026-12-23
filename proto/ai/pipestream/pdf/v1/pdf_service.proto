@@ -49,10 +49,10 @@ service PdfParseService {
   // A successful stream is exactly: one `info`, an optional `metadata`,
   // an optional `table_pages`, then — per page, in requested page order,
   // in FULL mode and for text-bearing documents only — an optional
-  // `structure` event, an
-  // optional `tables` event, an optional `spans` event, that page's
-  // `page` event, and an optional `page_document` event; then, only when
-  // `options.emit_document` was set, one `document`; then one `status`.
+  // `structure` event, an optional `tables` event, an optional `spans`
+  // event, that page's `page` event, and an optional `page_document`
+  // event; then, only when `options.emit_document` was set, one
+  // `document`; then one `status`.
   // A failed stream ends with a gRPC status and no `status` event:
   //
   //   RESOURCE_EXHAUSTED  the upload exceeded its byte cap, or the
@@ -162,10 +162,26 @@ message ParsePdfResponse {
     // The pages that look like they hold a table, once, before the first
     // page's events. FULL mode only, for text-bearing documents sent
     // without a password, and only when `PdfOptions.report_table_pages`
-    // was set. Sent with no pages when none looks like it, so its absence
-    // means nobody looked.
+    // was set.
     TablePages table_pages = 10;
   }
+}
+
+// TablePages names the pages that look like they hold a table.
+//
+// It is for a caller that can read a table with something heavier than the
+// detectors here and wants to send it only the pages worth it, while the
+// rest are still being rendered. It says "there is a table here", not where
+// its cells are: it names pages in whose tables `PdfOptions.emit_tables`
+// finds nothing, and now and then a page that has none. It is judged from
+// where the extraction found the text and the rules, at a fraction of a
+// millisecond a page. A page with more than a mebibyte of text or 20,000
+// runs is not judged, and so is not named.
+message TablePages {
+  // The pages, 1-indexed, in requested page order. Empty when no page looks
+  // like it holds one; a stream without this event is one where nobody
+  // looked.
+  repeated uint32 pages = 1;
 }
 
 // PageDocument is one page's share of the Document fold, sent right after

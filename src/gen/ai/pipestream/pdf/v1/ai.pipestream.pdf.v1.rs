@@ -172,17 +172,10 @@ pub struct PdfOptions {
     /// unless both flags are set. Default false.
     #[prost(bool, tag="14")]
     pub document_without_items: bool,
-    /// Name the pages that look like they hold a table, as one `table_pages`
-    /// event before the first page's events. Default false.
-    ///
-    /// This is a routing answer, for a caller that can read a table with
-    /// something heavier than the detectors here and wants to send it only
-    /// the pages worth it, while the rest are still being rendered. It says
-    /// "there is a table here", not where its cells are: it names pages in
-    /// whose tables `emit_tables` finds nothing, and now and then a page that
-    /// has none. It is judged from where the extraction found the text and
-    /// the rules, at a fraction of a millisecond a page. FULL mode only, and
-    /// not with a password.
+    /// Name the pages that look like they hold a table, in one `table_pages`
+    /// event before the first page's events: a routing answer, whose worth
+    /// and limits are described on `TablePages`. FULL mode only, and not with
+    /// a password. Default false.
     #[prost(bool, tag="15")]
     pub report_table_pages: bool,
 }
@@ -243,14 +236,6 @@ pub struct PageTables {
     /// The tables, in reading order.
     #[prost(message, repeated, tag="2")]
     pub tables: ::prost::alloc::vec::Vec<TableRegion>,
-}
-/// TablePages names the pages that look like they hold a table.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct TablePages {
-    /// The pages, 1-indexed, in requested page order. Empty when no page
-    /// looks like it holds one.
-    #[prost(uint32, repeated, tag="1")]
-    pub pages: ::prost::alloc::vec::Vec<u32>,
 }
 /// Rect is an axis-aligned rectangle on the page as it is displayed.
 ///
@@ -1870,11 +1855,28 @@ pub mod parse_pdf_response {
         /// The pages that look like they hold a table, once, before the first
         /// page's events. FULL mode only, for text-bearing documents sent
         /// without a password, and only when `PdfOptions.report_table_pages`
-        /// was set. Sent with no pages when none looks like it, so its absence
-        /// means nobody looked.
+        /// was set.
         #[prost(message, tag="10")]
         TablePages(super::TablePages),
     }
+}
+/// TablePages names the pages that look like they hold a table.
+///
+/// It is for a caller that can read a table with something heavier than the
+/// detectors here and wants to send it only the pages worth it, while the
+/// rest are still being rendered. It says "there is a table here", not where
+/// its cells are: it names pages in whose tables `PdfOptions.emit_tables`
+/// finds nothing, and now and then a page that has none. It is judged from
+/// where the extraction found the text and the rules, at a fraction of a
+/// millisecond a page. A page with more than a mebibyte of text or 20,000
+/// runs is not judged, and so is not named.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TablePages {
+    /// The pages, 1-indexed, in requested page order. Empty when no page looks
+    /// like it holds one; a stream without this event is one where nobody
+    /// looked.
+    #[prost(uint32, repeated, tag="1")]
+    pub pages: ::prost::alloc::vec::Vec<u32>,
 }
 /// PageDocument is one page's share of the Document fold, sent right after
 /// that page's `page` event when `PdfOptions.emit_page_documents` is set.

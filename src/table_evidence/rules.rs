@@ -15,7 +15,7 @@ const RULE_THICKNESS: f32 = 2.6;
 const MIN_RULE: f32 = 6.0;
 
 /// How many rules are looked at on each side of a run for the one that
-/// closes its cell.
+/// closes its cell, or between two runs for the one that parts them.
 const RULES_LOOKED_AT: usize = 256;
 
 /// The most rules a page may draw and still have its cells closed. Past it
@@ -105,6 +105,7 @@ pub(super) fn crosses(upright: &[Rule], left: f32, right: f32, low: f32, high: f
     let first = upright.partition_point(|rule| rule.at < left);
     upright[first..]
         .iter()
+        .take(RULES_LOOKED_AT)
         .take_while(|rule| rule.at <= right)
         .any(|rule| rule.from <= low && rule.to >= high)
 }
@@ -114,50 +115,37 @@ pub(super) fn crosses(upright: &[Rule], left: f32, right: f32, low: f32, high: f
 pub(super) fn rules_of(page: &Page<'_>) -> Rules {
     let mut level = Vec::new();
     let mut upright = Vec::new();
+    let mut straight = |across: Extent, up: Extent, thickness: f32| {
+        if up.length() <= thickness && across.length() >= MIN_RULE {
+            level.push(across.at(up.middle()));
+        } else if across.length() <= thickness && up.length() >= MIN_RULE {
+            upright.push(up.at(across.middle()));
+        } else {
+            return false;
+        }
+        true
+    };
+    let mut boxes = Vec::new();
     for rect in page.rects {
-        let (x0, x1) = ordered(rect.x, rect.x + rect.width);
-        let (y0, y1) = ordered(rect.y, rect.y + rect.height);
-        if y1 - y0 <= RULE_THICKNESS && x1 - x0 >= MIN_RULE {
-            level.push(Rule {
-                at: f32::midpoint(y0, y1),
-                from: x0,
-                to: x1,
-            });
-        } else if x1 - x0 <= RULE_THICKNESS && y1 - y0 >= MIN_RULE {
-            upright.push(Rule {
-                at: f32::midpoint(x0, x1),
-                from: y0,
-                to: y1,
-            });
-        } else if x1 - x0 >= 10.0 && y1 - y0 >= 5.0 {
-            level.extend([y0, y1].map(|at| Rule {
-                at,
-                from: x0,
-                to: x1,
-            }));
-            upright.extend([x0, x1].map(|at| Rule {
-                at,
-                from: y0,
-                to: y1,
-            }));
+        let across = Extent::of(rect.x, rect.x + rect.width);
+        let up = Extent::of(rect.y, rect.y + rect.height);
+        let (Some(across), Some(up)) = (across, up) else {
+            continue;
+        };
+        if !straight(across, up, RULE_THICKNESS) && across.length() >= 10.0 && up.length() >= 5.0 {
+            boxes.push((across, up));
         }
     }
     for line in page.lines {
-        let (x0, x1) = ordered(line.x1, line.x2);
-        let (y0, y1) = ordered(line.y1, line.y2);
-        if y1 - y0 <= 1.0 && x1 - x0 >= MIN_RULE {
-            level.push(Rule {
-                at: f32::midpoint(y0, y1),
-                from: x0,
-                to: x1,
-            });
-        } else if x1 - x0 <= 1.0 && y1 - y0 >= MIN_RULE {
-            upright.push(Rule {
-                at: f32::midpoint(x0, x1),
-                from: y0,
-                to: y1,
-            });
+        let across = Extent::of(line.x1, line.x2);
+        let up = Extent::of(line.y1, line.y2);
+        if let (Some(across), Some(up)) = (across, up) {
+            straight(across, up, 1.0);
         }
+    }
+    for (across, up) in boxes {
+        level.extend([up.from, up.to].map(|height| across.at(height)));
+        upright.extend([across.from, across.to].map(|left| up.at(left)));
     }
     Rules {
         level: joined(level),
@@ -165,8 +153,40 @@ pub(super) fn rules_of(page: &Page<'_>) -> Rules {
     }
 }
 
-fn ordered(a: f32, b: f32) -> (f32, f32) {
-    (a.min(b), a.max(b))
+/// How far something runs along one side of the page.
+#[derive(Clone, Copy)]
+struct Extent {
+    from: f32,
+    to: f32,
+}
+
+impl Extent {
+    /// From one end to the other, in whichever order they were drawn. A
+    /// number too large for the file's reader is infinite here, and what
+    /// ends there is on no page.
+    fn of(a: f32, b: f32) -> Option<Self> {
+        (a.is_finite() && b.is_finite()).then(|| Self {
+            from: a.min(b),
+            to: a.max(b),
+        })
+    }
+
+    fn length(self) -> f32 {
+        self.to - self.from
+    }
+
+    fn middle(self) -> f32 {
+        f32::midpoint(self.from, self.to)
+    }
+
+    /// The rule that runs this far at `at`.
+    const fn at(self, at: f32) -> Rule {
+        Rule {
+            at,
+            from: self.from,
+            to: self.to,
+        }
+    }
 }
 
 /// Join the pieces of a rule drawn cell by cell, and rules drawn twice.
@@ -175,8 +195,11 @@ fn joined(mut rules: Vec<Rule>) -> Vec<Rule> {
     let mut out: Vec<Rule> = Vec::with_capacity(rules.len());
     let mut start = 0;
     while start < rules.len() {
+        // The first rule is in its own band whatever it is compared with, so
+        // every band takes at least one.
         let end = start
-            + rules[start..]
+            + 1
+            + rules[start + 1..]
                 .iter()
                 .take_while(|rule| rule.at - rules[start].at <= 1.2)
                 .count();
@@ -377,7 +400,7 @@ pub(super) fn grid_of(cells: &[&Bounds]) -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
-    use pdf_inspector::{PdfRect, TextItem};
+    use pdf_inspector::{PdfLine, PdfRect, TextItem};
 
     use super::super::holds_table;
     use super::super::rows::rows_of;
@@ -422,6 +445,33 @@ mod tests {
         assert_eq!(rules.level.len(), 2);
         assert!((rules.level[1].from - 72.0).abs() < f32::EPSILON);
         assert!((rules.level[1].to - 272.0).abs() < f32::EPSILON);
+        assert!(rules.upright.is_empty());
+    }
+
+    #[test]
+    fn a_rule_no_page_can_hold_is_left_out() {
+        let endless = f32::INFINITY;
+        let rects = [
+            rect(72.0, 500.0, 300.0, endless),
+            rect(72.0, 500.0, -endless, 20.0),
+            rect(f32::NAN, 500.0, 300.0, 20.0),
+            rect(72.0, 3e38, 300.0, 3e38),
+            rect(72.0, 650.0, 200.0, 0.5),
+        ];
+        let line = |x1: f32, x2: f32| PdfLine {
+            x1,
+            y1: 600.0,
+            x2,
+            y2: 600.0,
+            page: 1,
+        };
+        let lines = [line(72.0, endless), line(72.0, 272.0)];
+        let rules = rules_of(&Page {
+            lines: &lines,
+            ..page(&[], &rects)
+        });
+        let heights: Vec<f32> = rules.level.iter().map(|rule| rule.at).collect();
+        assert_eq!(heights, [600.0, 650.25]);
         assert!(rules.upright.is_empty());
     }
 }

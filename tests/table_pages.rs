@@ -10,8 +10,14 @@
 
 mod common;
 
+use std::sync::mpsc;
+use std::time::Duration;
+
 use common::FramedPage;
+use grpc_pdf_inspector::frame::PageFrame;
 use grpc_pdf_inspector::proto::v1 as pb;
+use grpc_pdf_inspector::spans::grouped;
+use grpc_pdf_inspector::table_evidence::{Candidate, Page, candidates};
 
 const LINES: [&str; 6] = [
     "The survey was repeated in the spring, when the river had fallen and the",
@@ -44,20 +50,35 @@ fn prose_page() -> String {
     text(72, 730, 16, "Walking the lower terraces") + &prose(700, 40)
 }
 
+/// Some of the 45 lines of one of two columns: paragraphs of seven lines
+/// whose last is short, the first of them ending on line `ends`.
+fn paragraphs(x: u32, lines: std::ops::Range<u32>, ends: u32) -> String {
+    lines
+        .map(|line| {
+            let words = LINES[line as usize % LINES.len()];
+            let kept = if line % 7 == ends { 17 } else { 44 };
+            text(x, 720 - 14 * line, 10, words[..kept].trim_end())
+        })
+        .collect()
+}
+
+/// The gutter between two columns stays open down the page like the space
+/// between a table's, and where a paragraph ends only a few words stand
+/// beside it.
 fn two_column_page() -> String {
-    let half = |x: u32| -> String {
-        (0u32..45)
-            .zip(LINES.iter().cycle())
-            .map(|(line, words)| {
-                let cut = words
-                    .char_indices()
-                    .nth(44)
-                    .map_or(words.len(), |(at, _)| at);
-                text(x, 720 - 14 * line, 10, words[..cut].trim_end())
-            })
-            .collect()
-    };
-    half(60) + &half(320)
+    paragraphs(60, 0..45, 6) + &paragraphs(320, 0..45, 3)
+}
+
+/// Who said what: names down the left, their words beside them.
+fn dialogue_page() -> String {
+    let mut page = text(72, 730, 16, "What the pairs said");
+    for (turn, words) in (0u32..20).zip(LINES.iter().cycle()) {
+        let y = 700 - 30 * turn;
+        page += &text(72, y, 11, ["ADA", "TOM", "INES"][turn as usize % 3]);
+        page += &text(130, y, 11, &words[..60]);
+        page += &text(130, y - 13, 11, &words[..30]);
+    }
+    page
 }
 
 fn list_page() -> String {
@@ -127,6 +148,95 @@ fn grid_page() -> String {
     page + &prose(360, 16)
 }
 
+/// The finds in one of two columns, on the lines the other column's
+/// paragraphs are on.
+fn table_in_one_column_page() -> String {
+    let mut page =
+        paragraphs(60, 0..45, 6) + &paragraphs(320, 0..16, 3) + &paragraphs(320, 25..45, 3);
+    for (row, cells) in (0u32..).zip(FINDS) {
+        for (x, cell) in [320, 420, 465, 505].into_iter().zip(cells) {
+            page += &text(x, 720 - 14 * (17 + row), 10, cell);
+        }
+    }
+    page
+}
+
+/// A table of two columns across a page of two, so that its columns part
+/// where the page's do. With `rules` one stands above it and one below.
+fn table_across_two_columns_page(rules: bool) -> String {
+    let mut page = paragraphs(60, 0..16, 6)
+        + &paragraphs(320, 0..16, 3)
+        + &paragraphs(60, 24..45, 6)
+        + &paragraphs(320, 24..45, 3);
+    let rows = [
+        ["Terrace", "What was found there"],
+        ["North, upper", "128 sherds, 14 flints"],
+        ["Mill field", "41 sherds, 7 flints"],
+        ["Long bank", "212 sherds, 31 flints"],
+        ["Ferry slope", "18 sherds, 2 flints"],
+        ["Old weir", "9 sherds"],
+    ];
+    for (row, cells) in (0u32..).zip(rows) {
+        for (x, cell) in [60, 320].into_iter().zip(cells) {
+            page += &text(x, 720 - 14 * (17 + row), 10, cell);
+        }
+    }
+    if rules {
+        page += &rule((60, 495), (540, 495));
+        page += &rule((60, 411), (540, 411));
+    }
+    page
+}
+
+/// A strip of cells one above another, with no second column to part from.
+/// Without `rules` it is a few short lines.
+fn strip_page(rules: bool) -> String {
+    let mut page = text(72, 730, 16, "The bags that were kept") + &prose(700, 4);
+    for (row, cell) in (0u32..).zip(["Bag", "12", "14", "19", "20", "31"]) {
+        page += &text(80, 606 - 20 * row, 11, cell);
+    }
+    if rules {
+        for line in 0..=6 {
+            page += &rule((72, 620 - 20 * line), (122, 620 - 20 * line));
+        }
+        page += &rule((72, 500), (72, 620));
+        page += &rule((122, 500), (122, 620));
+    }
+    page + &prose(430, 20)
+}
+
+/// What is measured on a page drawing `content`, read as the server reads
+/// it. A page that is never done with fails the test and does not hang it.
+fn measured(content: String) -> Vec<Candidate> {
+    let (done, waiting) = mpsc::channel();
+    std::thread::spawn(move || {
+        let walk = pdf_inspector::extract_text_with_positions_rects_and_forms_mem_with_ocr_layer(
+            &document([content]),
+            None,
+        )
+        .expect("the fixture should parse");
+        let frames =
+            PageFrame::of_pages(&walk.page_boxes, &walk.rotated_pages, &walk.downward_pages);
+        let (width, height) = frames[&1].layout_size();
+        let (items, rects, lines) = walk.extraction;
+        let items = grouped(items, |item| item.page);
+        let rects = grouped(rects, |rect| rect.page);
+        let lines = grouped(lines, |line| line.page);
+        let found = candidates(&Page {
+            page_no: 1,
+            items: items.get(&1).map_or(&[], Vec::as_slice),
+            rects: rects.get(&1).map_or(&[], Vec::as_slice),
+            lines: lines.get(&1).map_or(&[], Vec::as_slice),
+            width,
+            height,
+        });
+        done.send(found).expect("the test is waiting");
+    });
+    waiting
+        .recv_timeout(Duration::from_secs(30))
+        .expect("one page is measured in well under a second")
+}
+
 fn document(pages: impl IntoIterator<Item = String>) -> Vec<u8> {
     common::framed_pages_pdf(
         pages
@@ -175,13 +285,72 @@ async fn the_pages_that_hold_a_table_are_named_before_any_page_is_sent() {
 #[tokio::test]
 async fn a_document_without_a_table_is_told_so() {
     let harness = common::start().await;
-    let pages = document([prose_page(), two_column_page(), list_page()]);
+    let pages = document([
+        prose_page(),
+        two_column_page(),
+        list_page(),
+        dialogue_page(),
+    ]);
     let events = harness.parse(&pages, asking()).await.expect("it parses");
     assert_eq!(
         common::table_pages(&events),
         Some(&[][..]),
         "an empty answer, so that no answer can mean nobody looked"
     );
+}
+
+#[test]
+fn a_page_that_only_looks_like_it_is_measured_and_turned_down() {
+    for (name, content) in [
+        ("two columns", two_column_page()),
+        ("a dialogue", dialogue_page()),
+        (
+            "columns that part with the page's",
+            table_across_two_columns_page(false),
+        ),
+    ] {
+        let found = measured(content);
+        assert!(!found.is_empty(), "{name}: nothing here to turn down");
+        assert!(!found.iter().any(Candidate::is_table), "{name}: {found:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_table_only_one_look_can_see_is_seen() {
+    let harness = common::start().await;
+    // The first is lost among the other column's lines until its own column
+    // is read alone. The second has nothing but the rules above and below
+    // it, the third nothing but the cells its rules close.
+    let pages = document([
+        table_in_one_column_page(),
+        table_across_two_columns_page(true),
+        strip_page(true),
+    ]);
+    let events = harness.parse(&pages, asking()).await.expect("it parses");
+    assert_eq!(common::table_pages(&events), Some(&[1, 2, 3][..]));
+
+    // The same pages without what gives each away.
+    let pages = document([
+        two_column_page(),
+        table_across_two_columns_page(false),
+        strip_page(false),
+    ]);
+    let events = harness.parse(&pages, asking()).await.expect("it parses");
+    assert_eq!(common::table_pages(&events), Some(&[][..]));
+}
+
+#[test]
+fn a_rectangle_no_number_can_hold_is_no_rule() {
+    // Forty digits are more than a coordinate can hold, and so is what two
+    // scalings of eighteen digits come to. The first has one edge on the
+    // page, the second is not even painted.
+    let written = format!("72 500 300 {}.0 re S\n", "9".repeat(40));
+    let far = "1000000000000000000";
+    let scaled = format!("q 1 0 0 {far} 0 0 cm 1 0 0 {far} 0 0 cm 72 0 300 {far} re n Q\n");
+    for drawn in [written, scaled] {
+        let found = measured(borderless_table_page() + &drawn);
+        assert!(found.iter().any(Candidate::is_table), "{drawn}: {found:?}");
+    }
 }
 
 #[tokio::test]
