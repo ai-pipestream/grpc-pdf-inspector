@@ -4,6 +4,7 @@
 //! by sampling content streams for text operators (Tj/TJ) without loading
 //! all objects.
 
+use crate::xobject_walk::XObjectWalk;
 use crate::PdfError;
 use lopdf::{Document, Object, ObjectId};
 use std::collections::{HashMap, HashSet};
@@ -926,9 +927,9 @@ fn analyze_page_content(doc: &Document, page_id: ObjectId) -> PageAnalysis {
     let content_streams = doc.get_page_contents(page_id);
 
     // We need the page's resource dict to resolve font names from page content.
-    // get_page_resources returns (Option<&Dictionary>, Vec<ObjectId>) for
+    // page_resources returns (Option<&Dictionary>, Vec<ObjectId>) for
     // inline and indirect resource dicts respectively.
-    let page_resources = doc.get_page_resources(page_id).ok();
+    let page_resources = crate::page_tree::page_resources(doc, page_id).ok();
 
     // Whether any of the content this page declares could not be read.
     // Each case below used to count as a page with nothing on it.
@@ -1464,74 +1465,47 @@ fn scan_xobjects_in_resources(
 ) -> ContentScan {
     let mut scan = ContentScan::default();
 
-    let xobjects = match resources.get(b"XObject").ok() {
-        Some(Object::Dictionary(d)) => Some(d.clone()),
-        Some(Object::Reference(r)) => doc.get_dictionary(*r).ok().cloned(),
-        _ => None,
-    };
+    let mut xobjects = XObjectWalk::new(doc, resources, visited);
+    while let Some(stream) = xobjects.next() {
+        let subtype = stream
+            .dict
+            .get(b"Subtype")
+            .ok()
+            .and_then(|o| o.as_name().ok());
+        match subtype {
+            Some(b"Form") => {
+                let content = crate::guard::inflate_or_raw(stream);
+                // Collect raw font names from this XObject's content stream
+                let mut xobj_font_names: HashSet<Vec<u8>> = HashSet::new();
+                scan.add(scan_content_stream(
+                    &content,
+                    unique_chars,
+                    &mut xobj_font_names,
+                ));
 
-    if let Some(xobj_dict) = xobjects {
-        for (_, obj) in xobj_dict.iter() {
-            let Some(obj_id) = obj.as_reference().ok() else {
-                continue;
-            };
-            if !visited.insert(obj_id) {
-                continue;
-            }
-            let Ok(Object::Stream(stream)) = doc.get_object(obj_id) else {
-                continue;
-            };
-            let subtype = stream
-                .dict
-                .get(b"Subtype")
-                .ok()
-                .and_then(|o| o.as_name().ok());
-            match subtype {
-                Some(b"Form") => {
-                    let content = crate::guard::inflate_or_raw(stream);
-                    // Collect raw font names from this XObject's content stream
-                    let mut xobj_font_names: HashSet<Vec<u8>> = HashSet::new();
-                    scan.add(scan_content_stream(
-                        &content,
-                        unique_chars,
-                        &mut xobj_font_names,
-                    ));
+                // Resolve the Form XObject's /Resources — handle both inline
+                // dicts and indirect references (P2 fix: indirect refs were
+                // previously skipped by as_dict()).
+                let xobj_res = match stream.dict.get(b"Resources").ok() {
+                    Some(Object::Dictionary(d)) => Some(d),
+                    Some(Object::Reference(r)) => doc.get_dictionary(*r).ok(),
+                    _ => None,
+                };
 
-                    // Resolve the Form XObject's /Resources — handle both inline
-                    // dicts and indirect references (P2 fix: indirect refs were
-                    // previously skipped by as_dict()).
-                    let xobj_res_owned;
-                    let xobj_res = match stream.dict.get(b"Resources").ok() {
-                        Some(Object::Dictionary(d)) => Some(d),
-                        Some(Object::Reference(r)) => {
-                            xobj_res_owned = doc.get_dictionary(*r).ok();
-                            xobj_res_owned
-                        }
-                        _ => None,
-                    };
-
-                    if let Some(res) = xobj_res {
-                        // Resolve font names against the XObject's own resource dict
-                        // (P1 fix: scoped resolution, not global name-based lookup)
-                        resolve_font_names_to_ids(doc, res, &xobj_font_names, used_font_ids);
-                        // Collect font definitions from this scope
-                        collect_fonts_from_resource_dict(doc, res, font_map);
-                        // Recurse into nested XObjects
-                        scan.add(scan_xobjects_in_resources(
-                            doc,
-                            res,
-                            visited,
-                            unique_chars,
-                            used_font_ids,
-                            font_map,
-                        ));
-                    }
+                if let Some(res) = xobj_res {
+                    // Resolve font names against the XObject's own resource dict
+                    // (P1 fix: scoped resolution, not global name-based lookup)
+                    resolve_font_names_to_ids(doc, res, &xobj_font_names, used_font_ids);
+                    // Collect font definitions from this scope
+                    collect_fonts_from_resource_dict(doc, res, font_map);
+                    // The XObjects nested in this one come next
+                    xobjects.enter(res);
                 }
-                Some(b"Image") => {
-                    scan.image_count += 1;
-                }
-                _ => {}
             }
+            Some(b"Image") => {
+                scan.image_count += 1;
+            }
+            _ => {}
         }
     }
 
@@ -2147,7 +2121,7 @@ pub(crate) fn page_ocr_signals(doc: &Document, page_id: ObjectId) -> (bool, bool
     (needs_ocr_for_template_image, analysis.has_vector_text)
 }
 
-/// Recursively collect image dimensions from XObject resources,
+/// Collect image dimensions from XObject resources,
 /// including images nested inside Form XObjects.
 fn collect_images_from_resources(
     doc: &Document,
@@ -2158,35 +2132,8 @@ fn collect_images_from_resources(
     threshold: u64,
     visited: &mut HashSet<ObjectId>,
 ) {
-    let xobject = match resources.get(b"XObject") {
-        Ok(obj) => obj,
-        _ => return,
-    };
-    let xobject_dict = match xobject {
-        Object::Reference(id) => doc.get_dictionary(*id).ok(),
-        Object::Dictionary(dict) => Some(dict),
-        _ => None,
-    };
-    let Some(xobject_dict) = xobject_dict else {
-        return;
-    };
-
-    for (_, value) in xobject_dict.iter() {
-        let xobj_ref = match value.as_reference() {
-            Ok(r) => r,
-            _ => continue,
-        };
-        if !visited.insert(xobj_ref) {
-            continue;
-        }
-        let xobj = match doc.get_object(xobj_ref) {
-            Ok(o) => o,
-            _ => continue,
-        };
-        let stream = match xobj.as_stream() {
-            Ok(s) => s,
-            _ => continue,
-        };
+    let mut xobjects = XObjectWalk::new(doc, resources, visited);
+    while let Some(stream) = xobjects.next() {
         let subtype = match stream.dict.get(b"Subtype") {
             Ok(s) => s,
             _ => continue,
@@ -2216,7 +2163,7 @@ fn collect_images_from_resources(
                 *has_template_image = true;
             }
         } else if name == b"Form" {
-            // Recurse into Form XObject's own Resources
+            // The Form XObject's own Resources come next
             if let Ok(form_resources) = stream.dict.get(b"Resources") {
                 let form_res_dict = match form_resources {
                     Object::Reference(id) => doc.get_dictionary(*id).ok(),
@@ -2224,15 +2171,7 @@ fn collect_images_from_resources(
                     _ => None,
                 };
                 if let Some(form_res) = form_res_dict {
-                    collect_images_from_resources(
-                        doc,
-                        form_res,
-                        has_images,
-                        total_area,
-                        has_template_image,
-                        threshold,
-                        visited,
-                    );
+                    xobjects.enter(form_res);
                 }
             }
         }

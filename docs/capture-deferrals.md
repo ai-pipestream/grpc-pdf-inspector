@@ -471,6 +471,33 @@ asked which pages hold a table.
 - *Tests*: the crate's `gutters` module, against counting the slow way on
   made-up pages and with a page of 1,499 gaps.
 
+**Hostile-input review (2026-12-23): files as deep as they are long.** A
+parse runs on a thread with two megabytes of stack, and a stack that runs
+out ends the process, with every call in it. Three things a file can repeat
+for as long as it likes were followed by a function that called itself: a
+form that draws the next form (somewhere between 3,200 and 6,400 of them, a
+file of 1.5 MB), a page tree node under the next one (between 6,400 and
+12,800, 1.3 MB), and, in this service, a block of markdown from one of its
+runs to the next (about 7,700 runs, a table that came out as one paragraph,
+250 KB).
+
+- *Patch* `f355f7b`: `src/xobject_walk.rs`. The three walks over forms
+  inside forms (what a page's content is like, which fonts it uses, which of
+  them have no readable `ToUnicode`) keep their place in a list, and meet the
+  same streams in the same order.
+- *Patch* `41df543`: `src/page_tree.rs`. `page_resources` and `page_fonts`
+  stand in for lopdf's `get_page_resources` and `get_page_fonts`, and go up
+  from a page in a loop. A page tree that loops still gives what lopdf gives.
+- *Service*: `src/page_runs/chain.rs` follows a block in a loop, and
+  `src/page_runs/sides.rs` tells the blocks set side by side in it apart in
+  one pass. 4,000 words that go down a page like stairs, 123 KB, took 29
+  seconds and take 1.8.
+- *Measured*: on 8,598 PDFs of DocLayNet, ParseBench and research papers
+  every event is the same.
+- *Tests*: `tests/stack_depth.rs` reads all three through a running server;
+  the modules' own go 50,000 levels and 100,000 runs deep on a stack of 128
+  KB, and hold `page_tree` against lopdf on 3,000 made-up page trees.
+
 ### What the patches did not change
 
 The FULL layout verdict and the per-page OCR reasons are computed from the

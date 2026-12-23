@@ -207,7 +207,7 @@ pub(crate) fn extract_page_text_items_with_forms(
     let mut painted_rects: Vec<PdfRect> = Vec::new();
 
     // Get fonts for encoding
-    let fonts = doc.get_page_fonts(page_id).unwrap_or_default();
+    let fonts = crate::page_tree::page_fonts(doc, page_id).unwrap_or_default();
 
     // Build font encoding maps from Differences arrays
     let (font_encodings, gid_fonts) = build_font_encodings(doc, &fonts, font_cmaps);

@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::glyph_names::glyph_to_char;
+use crate::xobject_walk::XObjectWalk;
 
 #[cfg(target_arch = "wasm32")]
 static BUILTIN_CMAPS: include_dir::Dir<'_> =
@@ -2074,7 +2075,7 @@ impl FontCMaps {
                 break;
             }
             // Page-level fonts (includes inherited parent resources)
-            let fonts = doc.get_page_fonts(page_id).unwrap_or_default();
+            let fonts = crate::page_tree::page_fonts(doc, page_id).unwrap_or_default();
             Self::collect_cmaps_from_fonts_inner(
                 &fonts,
                 doc,
@@ -2439,7 +2440,7 @@ impl FontCMaps {
         page_id: ObjectId,
         by_obj_num: &mut HashMap<u32, CMapEntry>,
     ) {
-        let (resource_dict, resource_ids) = match doc.get_page_resources(page_id) {
+        let (resource_dict, resource_ids) = match crate::page_tree::page_resources(doc, page_id) {
             Ok(r) => r,
             Err(_) => return,
         };
@@ -2456,35 +2457,16 @@ impl FontCMaps {
         }
     }
 
-    /// Recursively collect font CMaps from XObjects in a resource dictionary.
+    /// Collect font CMaps from XObjects in a resource dictionary, and from
+    /// those nested inside them.
     fn walk_xobject_fonts(
         resources: &lopdf::Dictionary,
         doc: &Document,
         by_obj_num: &mut HashMap<u32, CMapEntry>,
         visited: &mut HashSet<ObjectId>,
     ) {
-        let xobject_dict = match resources.get(b"XObject") {
-            Ok(Object::Reference(id)) => doc.get_object(*id).and_then(Object::as_dict).ok(),
-            Ok(Object::Dictionary(dict)) => Some(dict),
-            _ => None,
-        };
-        let xobject_dict = match xobject_dict {
-            Some(d) => d,
-            None => return,
-        };
-
-        for (_name, value) in xobject_dict.iter() {
-            let id = match value {
-                Object::Reference(id) => *id,
-                _ => continue,
-            };
-            if !visited.insert(id) {
-                continue;
-            }
-            let stream = match doc.get_object(id).and_then(Object::as_stream) {
-                Ok(s) => s,
-                Err(_) => continue,
-            };
+        let mut xobjects = XObjectWalk::new(doc, resources, visited);
+        while let Some(stream) = xobjects.next() {
             let is_form = stream
                 .dict
                 .get(b"Subtype")
@@ -2515,8 +2497,8 @@ impl FontCMaps {
                     }
                     Self::collect_cmaps_from_fonts(&fonts, doc, by_obj_num);
                 }
-                // Recurse into nested XObjects
-                Self::walk_xobject_fonts(form_resources, doc, by_obj_num, visited);
+                // The XObjects nested in this one come next
+                xobjects.enter(form_resources);
             }
         }
     }

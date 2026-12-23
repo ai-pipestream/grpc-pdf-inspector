@@ -69,24 +69,16 @@
 //! no decoration — produces no span at all, which keeps "no span" meaning
 //! "the item's own default".
 
-use std::collections::HashSet;
+mod chain;
+mod sides;
+
+use std::collections::HashMap;
 
 use crate::proto::ai::pipestream::document::v1 as doc;
 use crate::proto::v1 as pb;
 
-/// The most candidate runs one block's search may examine before it gives
-/// up. A block the rendering has diverged from is answered with nothing
-/// rather than with a page-sized backtracking search.
-const SEARCH_BUDGET: usize = 2_000_000;
-
-/// How wide a gap between two groups of a block's runs must be, in points,
-/// before it is a gutter between two blocks set side by side rather than
-/// the space between two words.
-const MIN_GUTTER: f64 = 6.0;
-
-/// How far one run's centre must sit above another's, in points, before the
-/// two are on different lines of the page.
-const LINE_SEPARATION: f64 = 1.0;
+use chain::Search;
+use sides::sides;
 
 /// The smallest Form XObject placement, in square points, that is a
 /// figure rather than a glyph, a rule or a decoration drawn as a form.
@@ -113,6 +105,9 @@ pub struct PageRuns {
     /// another block already has, which is what keeps two identical lines
     /// apart.
     claimed: Vec<usize>,
+    /// For each run, whether the chain being followed has it. None does
+    /// between two searches.
+    on_chain: Vec<bool>,
     /// Each run's box, in the same order the runs arrived.
     boxes: Vec<doc::BoundingBox>,
     /// For each run, how it differs from plain body text: its link target
@@ -181,6 +176,7 @@ impl PageRuns {
         Self {
             page_no: spans.page_no,
             claimed: vec![0; letters.len()],
+            on_chain: vec![false; letters.len()],
             letters,
             boxes,
             styles,
@@ -322,7 +318,8 @@ impl PageRuns {
         if needle.is_empty() {
             return Located::default();
         }
-        let Some(pieces) = self.chain(&needle) else {
+        let search = Search::new(&self.letters, &self.claimed, &mut self.on_chain, &needle);
+        let Some(pieces) = search.starting_at(self.cursor) else {
             return Located::default();
         };
         let mut owners = Vec::with_capacity(needle.len());
@@ -334,114 +331,6 @@ impl PageRuns {
             self.cursor = last.run;
         }
         self.located(owners, columns)
-    }
-
-    /// The chain of runs whose letters, read in order, spell `needle`.
-    ///
-    /// The first piece may begin inside its run, because the rendering
-    /// drops list markers and folios that the run still carries; the last
-    /// piece may end inside its run, because the rendering splits a line
-    /// where the page did not. Every piece between takes a whole run.
-    ///
-    /// Runs are tried from their unclaimed beginning first, all of them,
-    /// before any run is tried from the middle. A short block, a figure's
-    /// one-word label, occurs inside some longer run of most pages by
-    /// accident, and a match that starts there takes letters the run's
-    /// own block needs later; the run that begins with the block is the
-    /// one it came from.
-    fn chain(&self, needle: &[char]) -> Option<Vec<Piece>> {
-        let count = self.letters.len();
-        let cursor = self.cursor.min(count);
-        let mut budget = SEARCH_BUDGET;
-        let mut failed = HashSet::new();
-        for mid_run in [false, true] {
-            for run in (cursor..count).chain(0..cursor) {
-                let letters = &self.letters[run];
-                let from = self.claimed[run];
-                let starts = if mid_run {
-                    from + 1..letters.len()
-                } else {
-                    from..(from + 1).min(letters.len())
-                };
-                for start in starts {
-                    budget = budget.checked_sub(1)?;
-                    if letters[start] != needle[0] {
-                        continue;
-                    }
-                    let mut search = Search {
-                        needle,
-                        budget: &mut budget,
-                        used: vec![run],
-                        failed: &mut failed,
-                    };
-                    if let Some(pieces) = self.extend(&mut search, 0, run, start) {
-                        return Some(pieces);
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    /// Match `needle[offset..]` against `letters[run][start..]` and, when
-    /// the needle outlasts the run, against further runs.
-    ///
-    /// The next run is looked for after this one in page order first and
-    /// before it second: the next line of a paragraph is a line or two
-    /// further down the page, however many lines of the neighbouring
-    /// column the extractor put between them. A continuation that failed
-    /// once is not tried again from another path: a page of repeated
-    /// tokens, a code listing or a formula, would otherwise be searched
-    /// once per way of reaching each of them.
-    fn extend(
-        &self,
-        search: &mut Search<'_>,
-        offset: usize,
-        run: usize,
-        start: usize,
-    ) -> Option<Vec<Piece>> {
-        let available = &self.letters[run][start..];
-        let rest = &search.needle[offset..];
-        if rest.len() <= available.len() {
-            return available.starts_with(rest).then(|| {
-                vec![Piece {
-                    run,
-                    start,
-                    len: rest.len(),
-                }]
-            });
-        }
-        if !rest.starts_with(available) || search.failed.contains(&(offset, run, start)) {
-            return None;
-        }
-        let next = offset + available.len();
-        let count = self.letters.len();
-        for candidate in (run + 1..count).chain((0..run).rev()) {
-            *search.budget = search.budget.checked_sub(1)?;
-            let from = self.claimed[candidate];
-            let letters = &self.letters[candidate];
-            if from >= letters.len()
-                || letters[from] != search.needle[next]
-                || search.used.contains(&candidate)
-            {
-                continue;
-            }
-            search.used.push(candidate);
-            if let Some(mut tail) = self.extend(search, next, candidate, from) {
-                tail.insert(
-                    0,
-                    Piece {
-                        run,
-                        start,
-                        len: available.len(),
-                    },
-                );
-                return Some(tail);
-            }
-            search.used.pop();
-        }
-        search.failed.insert((offset, run, start));
-        None
     }
 
     /// Everything a match says about a block, from the run each of its
@@ -477,79 +366,69 @@ impl PageRuns {
     /// the renderer's, only sorted back onto the runs that drew them.
     #[must_use]
     pub fn side_by_side(&self, located: &Located, text: &str) -> Option<Vec<(String, Located)>> {
-        let mut runs: Vec<usize> = Vec::new();
-        for &owner in &located.owners {
-            if !runs.contains(&owner) {
-                runs.push(owner);
-            }
-        }
-        if runs.len() < 2 {
-            return None;
-        }
-        let regions = regions(&runs, &self.boxes)?;
+        // A chain takes a run once, so a run's letters are next to each
+        // other.
+        let runs = located.owners.chunk_by(|left, right| left == right);
+        let boxes: Vec<&doc::BoundingBox> = runs
+            .clone()
+            .map(|letters| &self.boxes[letters[0]])
+            .collect();
+        let sides = sides(&boxes)?;
+        let side_of: Vec<usize> = runs
+            .zip(&sides)
+            .flat_map(|(letters, side)| std::iter::repeat_n(*side, letters.len()))
+            .collect();
 
-        let characters: Vec<char> = text.chars().collect();
-        // Which run each character of the text belongs to: a letter to the
-        // run that drew it; an opening quote or bracket to the letter after
-        // it; any other punctuation, and every space, to the letter before
-        // it; and anything before the first letter to the first letter.
-        let mut owner_of = vec![usize::MAX; characters.len()];
-        for (letter, &column) in located.columns.iter().enumerate() {
-            if let Some(slot) = owner_of.get_mut(column) {
-                *slot = located.owners[letter];
+        // Which side each character of the text is on: a letter where the
+        // run that drew it is; an opening quote or bracket where the letter
+        // after it is; any other punctuation, and every space, where the
+        // letter before it is; and anything before the first letter where
+        // the first letter is.
+        let mut characters: Vec<(char, Option<usize>)> =
+            text.chars().map(|character| (character, None)).collect();
+        for (&column, &side) in located.columns.iter().zip(&side_of) {
+            if let Some((_, on)) = characters.get_mut(column) {
+                *on = Some(side);
             }
         }
-        let mut following = located.owners.first().copied().unwrap_or(usize::MAX);
-        for index in (0..characters.len()).rev() {
-            if owner_of[index] == usize::MAX {
-                if opens(characters[index]) {
-                    owner_of[index] = following;
-                }
-            } else {
-                following = owner_of[index];
+        let first = side_of.first().copied()?;
+        let mut following = first;
+        for (character, on) in characters.iter_mut().rev() {
+            match on {
+                Some(side) => following = *side,
+                None if opens(*character) => *on = Some(following),
+                None => {}
             }
         }
-        let mut preceding = located.owners.first().copied().unwrap_or(usize::MAX);
-        for slot in &mut owner_of {
-            if *slot == usize::MAX {
-                *slot = preceding;
-            } else {
-                preceding = *slot;
-            }
-        }
+        let mut preceding = first;
 
-        let mut parts = Vec::with_capacity(regions.len());
-        for region in regions {
-            let members: HashSet<usize> = region.iter().copied().collect();
-            let mut kept: Vec<char> = Vec::new();
-            let mut index_of = vec![usize::MAX; characters.len()];
-            for (index, &character) in characters.iter().enumerate() {
-                if !members.contains(&owner_of[index]) {
-                    continue;
-                }
-                // Whitespace between characters of the other side collapses
-                // to one space, and none is kept at the start.
-                if character.is_whitespace() && kept.last().is_none_or(|last| last.is_whitespace())
-                {
-                    continue;
-                }
-                index_of[index] = kept.len();
+        let mut parts: Vec<Part> = Vec::new();
+        parts.resize_with(sides.iter().max()? + 1, Part::default);
+        let mut place_of = Vec::with_capacity(characters.len());
+        for (character, on) in characters {
+            preceding = on.unwrap_or(preceding);
+            let kept = &mut parts[preceding].text;
+            place_of.push(kept.len());
+            // Whitespace between characters of the other side collapses to
+            // one space, and none is kept at the start.
+            if !character.is_whitespace() || kept.last().is_some_and(|last| !last.is_whitespace()) {
                 kept.push(character);
             }
-            while kept.last().is_some_and(|last| last.is_whitespace()) {
-                kept.pop();
-            }
-            let mut owners = Vec::new();
-            let mut columns = Vec::new();
-            for (letter, &owner) in located.owners.iter().enumerate() {
-                if members.contains(&owner) {
-                    owners.push(owner);
-                    columns.push(index_of[located.columns[letter]]);
-                }
-            }
-            parts.push((kept.into_iter().collect(), self.located(owners, columns)));
         }
-        Some(parts)
+        for ((&owner, &column), side) in located.owners.iter().zip(&located.columns).zip(side_of) {
+            parts[side].owners.push(owner);
+            parts[side].columns.push(place_of[column]);
+        }
+        let finished = parts.into_iter().map(|mut part| {
+            while part.text.last().is_some_and(|last| last.is_whitespace()) {
+                part.text.pop();
+            }
+            (
+                part.text.into_iter().collect(),
+                self.located(part.owners, part.columns),
+            )
+        });
+        Some(finished.collect())
     }
 
     /// The external link covering every letter of the block, when one
@@ -584,14 +463,13 @@ impl PageRuns {
     /// role. When it straddles several, the one that covers the most
     /// letters wins, because that is the one the block mostly is.
     fn role(&self, owners: &[usize]) -> Option<(pb::StructureRole, String)> {
-        let mut tally: Vec<(&(pb::StructureRole, String), usize)> = Vec::new();
-        for &owner in owners {
-            let Some(role) = self.roles.get(owner).and_then(Option::as_ref) else {
-                continue;
-            };
-            match tally.iter_mut().find(|(known, _)| *known == role) {
-                Some((_, count)) => *count += 1,
-                None => tally.push((role, 1)),
+        // How many letters each role has and when it was first seen; of two
+        // with as many, the later one.
+        let mut tally = HashMap::<&(pb::StructureRole, String), (usize, usize)>::new();
+        for letters in owners.chunk_by(|left, right| left == right) {
+            if let Some(role) = self.roles.get(letters[0]).and_then(Option::as_ref) {
+                let seen = tally.len();
+                tally.entry(role).or_insert((0, seen)).0 += letters.len();
             }
         }
         tally
@@ -646,67 +524,15 @@ impl PageRuns {
     }
 }
 
-/// The state of one block's search through the page's runs.
-struct Search<'a> {
-    /// The block's letters.
-    needle: &'a [char],
-    /// How many more candidate runs the search may examine.
-    budget: &'a mut usize,
-    /// The runs on the chain being followed, so no run is taken twice.
-    used: Vec<usize>,
-    /// Continuations already shown to lead nowhere: the needle offset, the
-    /// run and the letter of it the continuation started from.
-    failed: &'a mut HashSet<(usize, usize, usize)>,
-}
-
-/// One stretch of one run's letters that a block took.
-struct Piece {
-    /// Which run.
-    run: usize,
-    /// The first letter of the run the block took.
-    start: usize,
-    /// How many letters it took from there.
-    len: usize,
-}
-
-/// Cut `runs` into the groups that sit side by side, left to right, when a
-/// gutter separates them; `None` when they are one block.
-///
-/// Sorted by their right edges, the runs left of a gutter are a prefix and
-/// the runs right of it are the rest, so every cut of that order is tried
-/// and the leftmost gutter wins. The right-hand side is cut again for a
-/// third column. Each group keeps the order the runs had in the block.
-fn regions(runs: &[usize], boxes: &[doc::BoundingBox]) -> Option<Vec<Vec<usize>>> {
-    let mut by_right = runs.to_vec();
-    by_right.sort_by(|left, right| boxes[*left].r.total_cmp(&boxes[*right].r));
-    for cut in 1..by_right.len() {
-        let gutter_left = boxes[by_right[cut - 1]].r;
-        let gutter_right = by_right[cut..]
-            .iter()
-            .map(|run| boxes[*run].l)
-            .fold(f64::MAX, f64::min);
-        if gutter_right - gutter_left < MIN_GUTTER {
-            continue;
-        }
-        let (left, right) = by_right.split_at(cut);
-        if !alternate(left, right, boxes) && !alternate(right, left, boxes) {
-            continue;
-        }
-        let in_order = |side: &[usize]| -> Vec<usize> {
-            runs.iter()
-                .copied()
-                .filter(|run| side.contains(run))
-                .collect()
-        };
-        let mut groups = vec![in_order(left)];
-        let rest = in_order(right);
-        match regions(&rest, boxes) {
-            Some(more) => groups.extend(more),
-            None => groups.push(rest),
-        }
-        return Some(groups);
-    }
-    None
+/// One side of a block that is two or more set side by side.
+#[derive(Default)]
+struct Part {
+    /// Its characters.
+    text: Vec<char>,
+    /// The run that drew each of its letters.
+    owners: Vec<usize>,
+    /// Which of its characters each of its letters is.
+    columns: Vec<usize>,
 }
 
 /// The area of a box, in square points.
@@ -739,21 +565,6 @@ fn opens(character: char) -> bool {
             | '\u{201A}'
             | '\u{201E}'
     )
-}
-
-/// Whether some run of `inner` sits strictly between two runs of `outer`
-/// on the page: below one and above another.
-fn alternate(inner: &[usize], outer: &[usize], boxes: &[doc::BoundingBox]) -> bool {
-    let centre = |run: usize| f64::midpoint(boxes[run].b, boxes[run].t);
-    inner.iter().any(|&run| {
-        let y = centre(run);
-        outer
-            .iter()
-            .any(|&other| centre(other) > y + LINE_SEPARATION)
-            && outer
-                .iter()
-                .any(|&other| centre(other) < y - LINE_SEPARATION)
-    })
 }
 
 /// One image placement on a page.
@@ -1714,6 +1525,39 @@ mod tests {
             paragraph.bbox.is_some(),
             "the paragraph still has every letter of its run"
         );
+    }
+
+    /// The letters of a role count together wherever its runs stand in the
+    /// block, and of two roles with as many the one that begins later is
+    /// taken.
+    #[test]
+    fn a_block_over_several_roles_takes_the_one_that_covers_the_most_letters() {
+        let role_of = |first: &str| {
+            let tagged = |mcid: i64, text: &str| pb::TextSpan {
+                mcid: Some(mcid),
+                ..span(text, 20.0, 700.0 - 12.0 * mcid as f64, pb::SpanKind::Text)
+            };
+            let runs = page(vec![tagged(1, "ab"), tagged(2, first), tagged(3, "cd")]);
+            let element = |mcid, role: pb::StructureRole, raw: &str| pb::StructureElement {
+                mcid,
+                role: role.into(),
+                role_raw: raw.to_owned(),
+            };
+            let structure = pb::PageStructure {
+                page_no: 1,
+                elements: vec![
+                    element(1, pb::StructureRole::H1, "Title"),
+                    element(2, pb::StructureRole::P, "Body"),
+                    element(3, pb::StructureRole::H1, "Title"),
+                ],
+            };
+            let located =
+                PageRuns::new(&runs, &[], Some(&structure)).locate(&format!("ab {first} cd"));
+            located.role.expect("the runs are tagged").1
+        };
+        assert_eq!(role_of("xyz"), "Title");
+        assert_eq!(role_of("wxyz"), "Body");
+        assert_eq!(role_of("vwxyz"), "Body");
     }
 
     #[test]
