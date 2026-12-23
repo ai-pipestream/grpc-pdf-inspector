@@ -73,6 +73,9 @@ info      always first: pdf_type, confidence, page_count, title,
           pages_needing_ocr + reasons, detection_time_ms
 metadata  only with options.emit_metadata: what the file says about
           itself, immediately after info
+table_pages
+          only with options.report_table_pages: once, before the first
+          page's events, the pages that look like they hold a table
 structure only with options.emit_structure: one per page, the authored
           tagged-PDF roles, before that page's other events
 tables    only with options.emit_tables: one per page that has tables,
@@ -112,6 +115,7 @@ line number cannot fuse into the sentence it stands beside.
 `report_invisible` reports the runs a page drew with rendering mode 3, which
 paint no glyphs at all: it costs a second walk of the content streams, and
 only for a document whose first walk found an invisible layer to walk.
+`report_table_pages` costs a fraction of a millisecond a page.
 
 A FULL call reads the document twice: once to classify it, once to extract
 it. Everything else the mode reports comes off the runs that second read
@@ -136,6 +140,16 @@ per-page OCR verdicts and the garble score.
   rules a table drew are asked first, then its line segments, and only a
   table with no rules at all falls through to inferring columns from
   alignment.
+- **`table_pages`** — the pages that look like they hold a table, for a
+  caller that reads tables with something heavier than the detectors here
+  and wants to send it only the pages worth it. It is an earlier and an
+  easier answer than `tables`: "there is a table here", before any page is
+  rendered, whether or not its cells can be taken apart. Judged from where
+  the runs and the rules sit, by weights fitted to pages people marked by
+  hand (`tools/table_pages`): on pages of documents the fit never saw it
+  names 91 of 100 that hold a table and 8 of 100 that do not. What it may
+  cost to judge a page is bounded, and a page it had to give up on is named
+  apart, in `not_judged`.
 - **`page.invisible`** — with `report_invisible` set, the runs the page drew
   with text rendering mode 3, each with its box. They are not in the
   markdown, because no reader saw them, except on a scanned page with no

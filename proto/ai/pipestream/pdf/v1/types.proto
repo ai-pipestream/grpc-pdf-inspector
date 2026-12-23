@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Shared types for the PDF inspector: the per-call options, the three event
-// payloads that make up the response stream, and the server's advertised
-// limits.
-//
-// A PDF is either cheap to read or expensive to read, and the difference is
-// whether its pages carry a real text layer. This service exists to answer
-// that question in tens of milliseconds (`info`), and to stream the text
-// layer out page by page when there is one (`page` events). Pages without a
-// usable text layer are *reported* (`pages_needing_ocr`) so a caller can
-// route only those to a heavy OCR path; this server never OCRs.
+// Shared types for the PDF inspector: the per-call options, the payloads of
+// most of the events that make up the response stream, and the server's
+// advertised limits. What the server does with a PDF, and which event comes
+// when, is said in pdf_service.proto.
 
 syntax = "proto3";
 
@@ -212,6 +206,12 @@ message PdfOptions {
   // back, and every item crosses the wire once instead of twice. Ignored
   // unless both flags are set. Default false.
   bool document_without_items = 14;
+
+  // Name the pages that look like they hold a table, in one `table_pages`
+  // event before the first page's events: a routing answer, whose worth
+  // and limits are described on `TablePages`. FULL mode only, and not with
+  // a password. Default false.
+  bool report_table_pages = 15;
 }
 
 // TableKind separates a real data table from a table of contents.

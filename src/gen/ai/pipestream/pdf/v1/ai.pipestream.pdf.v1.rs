@@ -172,6 +172,12 @@ pub struct PdfOptions {
     /// unless both flags are set. Default false.
     #[prost(bool, tag="14")]
     pub document_without_items: bool,
+    /// Name the pages that look like they hold a table, in one `table_pages`
+    /// event before the first page's events: a routing answer, whose worth
+    /// and limits are described on `TablePages`. FULL mode only, and not with
+    /// a password. Default false.
+    #[prost(bool, tag="15")]
+    pub report_table_pages: bool,
 }
 /// TableCells is one row of a detected table.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1787,7 +1793,7 @@ pub struct ParsePdfResponse {
     /// Unknown variants must be ignored rather than treated as failures: this
     /// oneof is the extension point, and a later server may add events an
     /// older client has no name for.
-    #[prost(oneof="parse_pdf_response::Event", tags="1, 2, 3, 4, 5, 6, 7, 8, 9")]
+    #[prost(oneof="parse_pdf_response::Event", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10")]
     pub event: ::core::option::Option<parse_pdf_response::Event>,
 }
 /// Nested message and enum types in `ParsePdfResponse`.
@@ -1846,7 +1852,40 @@ pub mod parse_pdf_response {
         /// `PdfOptions.emit_page_documents` was set.
         #[prost(message, tag="9")]
         PageDocument(super::PageDocument),
+        /// The pages that look like they hold a table, once, before the first
+        /// page's events. FULL mode only, for text-bearing documents sent
+        /// without a password, and only when `PdfOptions.report_table_pages`
+        /// was set.
+        #[prost(message, tag="10")]
+        TablePages(super::TablePages),
     }
+}
+/// TablePages names the pages that look like they hold a table.
+///
+/// It is for a caller that can read a table with something heavier than the
+/// detectors here and wants to send it only the pages worth it, while the
+/// rest are still being rendered. It says "there is a table here", not where
+/// its cells are: it names pages in whose tables `PdfOptions.emit_tables`
+/// finds nothing, and now and then a page that has none. It is judged from
+/// where the extraction found the text and the rules, at a fraction of a
+/// millisecond a page.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TablePages {
+    /// The pages, 1-indexed, in requested page order. Empty when no page looks
+    /// like it holds one; a stream without this event is one where nobody
+    /// looked.
+    #[prost(uint32, repeated, tag="1")]
+    pub pages: ::prost::alloc::vec::Vec<u32>,
+    /// The pages that were given up on, 1-indexed, in requested page order.
+    /// None of them is in `pages`. What judging a page may cost is bounded: one
+    /// with more than a mebibyte of text is not judged, and neither is one whose
+    /// runs and rules would have to be looked at millions of times before a
+    /// table is found. A sheet of 50,000 cells is judged.
+    ///
+    /// A page without text of its own, such as a scan, has nothing to judge and
+    /// is in neither list. `PdfInfo.pages_needing_ocr` is where to look for it.
+    #[prost(uint32, repeated, tag="2")]
+    pub not_judged: ::prost::alloc::vec::Vec<u32>,
 }
 /// PageDocument is one page's share of the Document fold, sent right after
 /// that page's `page` event when `PdfOptions.emit_page_documents` is set.

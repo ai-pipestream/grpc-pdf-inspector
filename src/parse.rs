@@ -72,10 +72,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
-use pdf_inspector::{
-    Interrupt, MarkdownOptions, OcrRecommendationReason, ParseGuard, PdfOptions, PdfType,
-    ProcessMode,
-};
+use pdf_inspector::{Interrupt, MarkdownOptions, ParseGuard, PdfOptions, PdfType, ProcessMode};
 use tokio::sync::mpsc;
 use tonic::Status;
 
@@ -85,7 +82,9 @@ use crate::metrics::Metrics;
 use crate::proto::v1 as pb;
 use crate::spans;
 use crate::structure;
+use crate::table_evidence;
 use crate::tables;
+use crate::wire::{layout_proto, ocr_reason, ocr_recommendation_reason, pdf_type, walk_truncation};
 
 /// How the call ended.
 #[derive(Debug)]
@@ -655,6 +654,37 @@ fn parse(
             };
 
             let mut by_page = spans::by_page(items);
+            // One page's rules at a time, so that a page costs what is on
+            // it and not what the whole document draws.
+            let rects = spans::grouped(rects, |rect| rect.page);
+            let lines = spans::grouped(lines, |line| line.page);
+
+            // Which pages look like they hold a table, before any of them is
+            // rendered: a caller that reads those pages some other way can
+            // start on them now.
+            if options.report_table_pages {
+                let mut named = pb::TablePages::default();
+                for page_no in selection.pages(detected.page_count) {
+                    check(guard)?;
+                    let (width, height) = frames
+                        .get(&page_no)
+                        .map_or((612.0, 792.0), crate::frame::PageFrame::layout_size);
+                    let judged = table_evidence::holds_table(&table_evidence::Page {
+                        page_no,
+                        items: of_page(&by_page, page_no),
+                        rects: of_page(&rects, page_no),
+                        lines: of_page(&lines, page_no),
+                        width,
+                        height,
+                    });
+                    match judged {
+                        Ok(true) => named.pages.push(page_no),
+                        Ok(false) => {}
+                        Err(table_evidence::TooCrowded) => named.not_judged.push(page_no),
+                    }
+                }
+                events.send(pb::parse_pdf_response::Event::TablePages(named))?;
+            }
 
             // The document's own structure tree, when anyone wants it.
             // Untagged documents return an empty list, which is the honest
@@ -712,8 +742,8 @@ fn parse(
                 let page_tables = tables::page_tables(
                     page_no,
                     &page_items,
-                    &rects,
-                    &lines,
+                    of_page(&rects, page_no),
+                    of_page(&lines, page_no),
                     rotated_pages.contains(&page_no),
                 );
                 if page_tables.as_ref().is_some_and(tables::has_data_table) {
@@ -944,6 +974,11 @@ fn parse(
         runs_off_page,
     }))?;
     Ok(())
+}
+
+/// What a page has of something grouped by page.
+fn of_page<T>(grouped: &BTreeMap<u32, Vec<T>>, page_no: u32) -> &[T] {
+    grouped.get(&page_no).map_or(&[], Vec::as_slice)
 }
 
 /// A rendering with the whitespace around it removed, and the offsets of
@@ -1411,65 +1446,6 @@ fn map_error(error: pdf_inspector::PdfError) -> Status {
             Status::resource_exhausted("the document inflates past its decompression limits")
         }
         PdfError::Interrupted(Interrupt::Cancelled) => Status::cancelled("the call was cancelled"),
-    }
-}
-
-/// Map one reason the walk stopped short onto the wire enum.
-fn walk_truncation(why: pdf_inspector::types::WalkTruncation) -> pb::WalkTruncation {
-    use pdf_inspector::types::WalkTruncation;
-    match why {
-        WalkTruncation::OperatorCap => pb::WalkTruncation::OperatorCap,
-        WalkTruncation::UnparsedContent => pb::WalkTruncation::UnparsedContent,
-        WalkTruncation::FormBudget => pb::WalkTruncation::FormBudget,
-        WalkTruncation::FormDepth => pb::WalkTruncation::FormDepth,
-        WalkTruncation::XObjectUnreadable => pb::WalkTruncation::XobjectUnreadable,
-    }
-}
-
-/// Map the library's PDF type onto the wire enum.
-fn pdf_type(pdf_type: PdfType) -> pb::PdfType {
-    match pdf_type {
-        PdfType::TextBased => pb::PdfType::TextBased,
-        PdfType::Scanned => pb::PdfType::Scanned,
-        PdfType::ImageBased => pb::PdfType::ImageBased,
-        PdfType::Mixed => pb::PdfType::Mixed,
-    }
-}
-
-/// Map one of detection's reasons for recommending OCR onto the wire enum.
-fn ocr_recommendation_reason(reason: OcrRecommendationReason) -> pb::OcrRecommendationReason {
-    match reason {
-        OcrRecommendationReason::ScannedPages => pb::OcrRecommendationReason::ScannedPages,
-        OcrRecommendationReason::ScanOcrLayer => pb::OcrRecommendationReason::ScanOcrLayer,
-        OcrRecommendationReason::TextOverPageImage => {
-            pb::OcrRecommendationReason::TextOverPageImage
-        }
-        OcrRecommendationReason::DenseLayout => pb::OcrRecommendationReason::DenseLayout,
-    }
-}
-
-/// Map one library OCR reason string onto the wire enum.
-///
-/// The library's reasons are strings so it can grow new ones; an unknown
-/// reason maps to `UNSPECIFIED` rather than failing the call, and a client
-/// that needs the new value upgrades its schema.
-fn ocr_reason(reason: &str) -> pb::OcrReason {
-    match reason {
-        pdf_inspector::OCR_REASON_NO_TEXT => pb::OcrReason::NoText,
-        pdf_inspector::OCR_REASON_SCANNED => pb::OcrReason::Scanned,
-        pdf_inspector::OCR_REASON_SUSPECTED_GARBLED_TEXT => pb::OcrReason::SuspectedGarbled,
-        pdf_inspector::OCR_REASON_VECTOR_TEXT => pb::OcrReason::VectorText,
-        pdf_inspector::OCR_REASON_UNREADABLE_CONTENT => pb::OcrReason::UnreadableContent,
-        _ => pb::OcrReason::Unspecified,
-    }
-}
-
-/// Map the library's layout analysis onto the wire message.
-fn layout_proto(complexity: &pdf_inspector::LayoutComplexity) -> pb::LayoutComplexity {
-    pb::LayoutComplexity {
-        is_complex: complexity.is_complex,
-        pages_with_tables: complexity.pages_with_tables.clone(),
-        pages_with_columns: complexity.pages_with_columns.clone(),
     }
 }
 

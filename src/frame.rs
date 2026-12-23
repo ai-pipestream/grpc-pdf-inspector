@@ -199,6 +199,21 @@ impl PageFrame {
         }
     }
 
+    /// The page's width and height in the frame the library reads it in,
+    /// which is where its runs, rectangles and lines sit: the crop box's
+    /// sides, exchanged on a page the library turned.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)] // Sides of a page, in points.
+    pub fn layout_size(&self) -> (f32, f32) {
+        let [x0, y0, x1, y1] = self.crop;
+        let (width, height) = ((x1 - x0) as f32, (y1 - y0) as f32);
+        if self.turned {
+            (height, width)
+        } else {
+            (width, height)
+        }
+    }
+
     /// Where a user-space point is shown.
     fn display(&self, x: f64, y: f64) -> (f64, f64) {
         let [x0, y0, x1, y1] = self.crop;
@@ -566,6 +581,17 @@ mod tests {
             (396.0, 396.0),
             "a cropped page is its crop box"
         );
+    }
+
+    #[test]
+    fn a_page_is_read_the_way_its_text_runs_however_it_is_shown() {
+        for rotation in [0, 90, 180, 270] {
+            let sides = |turned| frame(rotation, LETTER, turned).layout_size();
+            assert_eq!(sides(false), (612.0, 792.0), "{rotation}");
+            assert_eq!(sides(true), (792.0, 612.0), "{rotation}");
+        }
+        let cropped = [36.0, 100.0, 432.0, 700.0];
+        assert_eq!(frame(0, cropped, true).layout_size(), (600.0, 396.0));
     }
 
     #[test]
