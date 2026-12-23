@@ -927,9 +927,9 @@ fn analyze_page_content(doc: &Document, page_id: ObjectId) -> PageAnalysis {
     let content_streams = doc.get_page_contents(page_id);
 
     // We need the page's resource dict to resolve font names from page content.
-    // get_page_resources returns (Option<&Dictionary>, Vec<ObjectId>) for
+    // page_resources returns (Option<&Dictionary>, Vec<ObjectId>) for
     // inline and indirect resource dicts respectively.
-    let page_resources = doc.get_page_resources(page_id).ok();
+    let page_resources = crate::page_tree::page_resources(doc, page_id).ok();
 
     // Whether any of the content this page declares could not be read.
     // Each case below used to count as a page with nothing on it.

@@ -268,6 +268,12 @@ reasons in `docs/capture-deferrals.md`.
   megabytes of stack out of it, which ends the process and not the call.
   They keep their place in a list now, and meet the same streams in the
   same order.
+- **What a page inherits is found without a deeper stack** (`src/page_tree.rs`
+  and, outside the tests, every former `Document::get_page_resources` and
+  `get_page_fonts` call site). lopdf 0.44 goes up from a page with a function
+  that calls itself for every node above it, which some ten thousand nodes
+  turn into the same end. `page_tree::page_resources` and
+  `page_tree::page_fonts` go up in a loop, with the same answers.
 
 - **The column detector looks at each run once** (`src/extractor/gutters.rs`,
   `src/extractor/layout.rs`). It went through every run of the page again

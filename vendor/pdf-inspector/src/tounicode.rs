@@ -2075,7 +2075,7 @@ impl FontCMaps {
                 break;
             }
             // Page-level fonts (includes inherited parent resources)
-            let fonts = doc.get_page_fonts(page_id).unwrap_or_default();
+            let fonts = crate::page_tree::page_fonts(doc, page_id).unwrap_or_default();
             Self::collect_cmaps_from_fonts_inner(
                 &fonts,
                 doc,
@@ -2440,7 +2440,7 @@ impl FontCMaps {
         page_id: ObjectId,
         by_obj_num: &mut HashMap<u32, CMapEntry>,
     ) {
-        let (resource_dict, resource_ids) = match doc.get_page_resources(page_id) {
+        let (resource_dict, resource_ids) = match crate::page_tree::page_resources(doc, page_id) {
             Ok(r) => r,
             Err(_) => return,
         };
