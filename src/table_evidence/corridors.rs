@@ -2,6 +2,7 @@
 
 //! Corridors: gaps between runs that stay open down consecutive rows.
 
+use super::budget::{Budget, TooCrowded};
 use super::rows::{GAP, Row, Run};
 use super::share;
 
@@ -63,8 +64,14 @@ impl<'a> GapList<'a> {
         Self { rows, gaps, starts }
     }
 
-    /// Follow one gap down the page for as long as it stays open.
-    fn follow(&self, used: &mut [bool], start: usize) -> Option<Corridor> {
+    /// Follow one gap down the page for as long as it stays open. Every row
+    /// passed is a look, and so is every gap tried in it.
+    fn follow(
+        &self,
+        used: &mut [bool],
+        start: usize,
+        budget: &mut Budget,
+    ) -> Result<Option<Corridor>, TooCrowded> {
         let Self { rows, gaps, starts } = self;
         let mut members = vec![start];
         let (mut from, mut to) = (gaps[start].left.x1, gaps[start].right.x0);
@@ -76,6 +83,7 @@ impl<'a> GapList<'a> {
             if apart > REACH * Row::LARGEST {
                 break;
             }
+            budget.spend(1)?;
             let (first, end) = (starts[row], starts[row + 1]);
             if first == end {
                 continue;
@@ -85,20 +93,23 @@ impl<'a> GapList<'a> {
             }
             // The gaps left of the corridor are passed over at once.
             let first = first + gaps[first..end].partition_point(|gap| gap.right.x0 < from - 1.0);
-            let still_open = (first..end)
-                .take_while(|next| gaps[*next].left.x1 <= to + 1.0)
-                .find_map(|next| {
-                    let gap = &gaps[next];
-                    let (left, right) = (from.max(gap.left.x1), to.min(gap.right.x0));
-                    // A printed rule is a boundary however little space is
-                    // around it.
-                    let needed = if gap.right.after_rule {
-                        -1.0
-                    } else {
-                        0.5 * GAP * below.size
-                    };
-                    (!used[next] && right - left >= needed).then_some((next, left, right))
-                });
+            let mut still_open = None;
+            for next in (first..end).take_while(|next| gaps[*next].left.x1 <= to + 1.0) {
+                budget.spend(1)?;
+                let gap = &gaps[next];
+                let (left, right) = (from.max(gap.left.x1), to.min(gap.right.x0));
+                // A printed rule is a boundary however little space is
+                // around it.
+                let needed = if gap.right.after_rule {
+                    -1.0
+                } else {
+                    0.5 * GAP * below.size
+                };
+                if !used[next] && right - left >= needed {
+                    still_open = Some((next, left, right));
+                    break;
+                }
+            }
             let Some((next, left, right)) = still_open else {
                 continue;
             };
@@ -115,15 +126,19 @@ impl<'a> GapList<'a> {
             members.push(next);
             tail = row;
         }
-        (members.len() >= 2).then(|| Corridor {
+        Ok((members.len() >= 2).then(|| Corridor {
             width: (to - from) / rows[gaps[start].row].size,
             gaps: members.into_iter().map(|member| gaps[member]).collect(),
-        })
+        }))
     }
 }
 
 /// The corridors that can part cells, from the top down.
-pub(super) fn corridors(rows: &[Row], page_width: f32) -> Vec<Scored> {
+pub(super) fn corridors(
+    rows: &[Row],
+    page_width: f32,
+    budget: &mut Budget,
+) -> Result<Vec<Scored>, TooCrowded> {
     let list = GapList::of(rows);
     let mut used = vec![false; list.gaps.len()];
     let mut out = Vec::new();
@@ -132,15 +147,15 @@ pub(super) fn corridors(rows: &[Row], page_width: f32) -> Vec<Scored> {
             continue;
         }
         used[start] = true;
-        if let Some(scored) = list
-            .follow(&mut used, start)
-            .and_then(|corridor| score(corridor, rows, page_width))
-        {
-            out.push(scored);
-        }
+        let Some(corridor) = list.follow(&mut used, start, budget)? else {
+            continue;
+        };
+        // Its gaps are looked at once more to see what they part.
+        budget.spend(corridor.gaps.len())?;
+        out.extend(score(corridor, rows, page_width));
     }
     out.sort_by(|a, b| b.top.total_cmp(&a.top));
-    out
+    Ok(out)
 }
 
 /// Sort a corridor's gaps by what they part, and drop it when too few of
@@ -217,9 +232,18 @@ pub(super) fn side_by_side(corridors: Vec<Scored>) -> Vec<Vec<Scored>> {
 mod tests {
     use pdf_inspector::TextItem;
 
+    use super::super::budget::counted;
     use super::super::rows::rows_of;
     use super::super::tests::item;
     use super::*;
+
+    /// How many corridors there are, and how many looks finding them takes.
+    fn found(items: &[TextItem]) -> (usize, usize) {
+        let texts: Vec<&TextItem> = items.iter().collect();
+        let (rows, _) = counted(|budget| rows_of(&texts, &[], budget));
+        let (corridors, looks) = counted(|budget| corridors(&rows, 612.0, budget));
+        (corridors.len(), looks)
+    }
 
     #[test]
     fn a_gap_stays_open_past_one_row_across_it_and_not_past_two() {
@@ -229,35 +253,42 @@ mod tests {
             items.push(item("Terrace", 72.0, y));
             items.push(item("128", 300.0, y));
         }
-        let table = |items: &[TextItem]| -> usize {
-            let texts: Vec<&TextItem> = items.iter().collect();
-            corridors(&rows_of(&texts, &[]), 612.0).len()
-        };
-        assert_eq!(table(&items), 1);
+        // Each row under the first is passed and the gap in it tried, and then
+        // the six gaps are held against each other.
+        assert_eq!(found(&items), (1, 5 + 5 + 6));
         let across = "A heading that runs across the whole of the table's width";
         // Between the third row and the fourth, which stay 12 points apart.
         items.push(item(across, 72.0, 671.0));
-        assert_eq!(table(&items), 1);
+        assert_eq!(found(&items).0, 1);
         items.push(item(across, 72.0, 667.0));
-        assert_eq!(table(&items), 2);
+        assert_eq!(found(&items).0, 2);
     }
 
     #[test]
     fn a_gap_closes_where_the_text_stops_for_a_while() {
         // Three rows, a blank stretch, and three rows more.
-        let found = |blank: f32| {
+        let parted = |blank: f32| {
             let mut items = Vec::new();
             for row in 0_u8..6 {
                 let y = 700.0 - 12.0 * f32::from(row) - if row < 3 { 0.0 } else { blank };
                 items.push(item("Terrace", 72.0, y));
                 items.push(item("128", 300.0, y));
             }
-            let texts: Vec<&TextItem> = items.iter().collect();
-            corridors(&rows_of(&texts, &[]), 612.0).len()
+            found(&items).0
         };
         // The third row and the fourth are 33 points apart, then 35, and the
         // type is 10 points high.
-        assert_eq!(found(21.0), 1);
-        assert_eq!(found(23.0), 2);
+        assert_eq!(parted(21.0), 1);
+        assert_eq!(parted(23.0), 2);
+    }
+
+    #[test]
+    fn a_gap_does_not_look_at_what_is_out_of_reach() {
+        // One line of 40 words, and 1,000 lines of one word below it.
+        let mut items: Vec<TextItem> = (0_u8..40)
+            .map(|word| item("ab", 30.0 * f32::from(word), 20_000.0))
+            .collect();
+        items.extend((0_u16..1000).map(|row| item("ab", 0.0, 12.0 * f32::from(row))));
+        assert_eq!(found(&items), (0, 0));
     }
 }

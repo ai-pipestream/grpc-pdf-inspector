@@ -4,6 +4,7 @@
 
 use pdf_inspector::TextItem;
 
+use super::budget::{Budget, TooCrowded};
 use super::rules::{Rule, crosses};
 use super::{Bounds, count, median};
 
@@ -184,7 +185,11 @@ fn pieces(item: &TextItem, out: &mut Vec<Run>) {
 }
 
 /// The page's rows from the top down, each split into runs.
-pub(super) fn rows_of(texts: &[&TextItem], upright: &[Rule]) -> Vec<Row> {
+pub(super) fn rows_of(
+    texts: &[&TextItem],
+    upright: &[Rule],
+    budget: &mut Budget,
+) -> Result<Vec<Row>, TooCrowded> {
     let mut texts = texts.to_vec();
     texts.sort_by(|a, b| b.y.total_cmp(&a.y).then(a.x.total_cmp(&b.x)));
     let mut rows = Vec::new();
@@ -196,18 +201,22 @@ pub(super) fn rows_of(texts: &[&TextItem], upright: &[Rule]) -> Vec<Row> {
             (first.y - item.y).abs() <= 0.35 * size
         });
         if !same_line {
-            if let Some(row) = row_of(&texts[start..at], upright) {
-                rows.push(row);
-            }
+            rows.extend(row_of(&texts[start..at], upright, budget)?);
             start = at;
         }
     }
-    rows
+    Ok(rows)
 }
 
 /// One row out of the runs on its baseline.
-fn row_of(items: &[&TextItem], upright: &[Rule]) -> Option<Row> {
-    let y = items.first()?.y;
+fn row_of(
+    items: &[&TextItem],
+    upright: &[Rule],
+    budget: &mut Budget,
+) -> Result<Option<Row>, TooCrowded> {
+    let Some(y) = items.first().map(|item| item.y) else {
+        return Ok(None);
+    };
     let size = median(
         items
             .iter()
@@ -233,11 +242,10 @@ fn row_of(items: &[&TextItem], upright: &[Rule]) -> Option<Row> {
             part.after_rule = part.x0 > last.x1 - 1.0
                 && crosses(
                     upright,
-                    last.x1 - 1.5,
-                    part.x0 + 1.5,
-                    y + 0.1 * size,
-                    y + 0.3 * size,
-                );
+                    (last.x1 - 1.5, part.x0 + 1.5),
+                    (y + 0.1 * size, y + 0.3 * size),
+                    budget,
+                )?;
             if !part.after_rule && !part.after_leader && part.x0 - last.x1 < GAP * size {
                 if last.chars == 0 {
                     // The end of a leader, waiting for what it leads to.
@@ -255,34 +263,46 @@ fn row_of(items: &[&TextItem], upright: &[Rule]) -> Option<Row> {
         runs.push(part);
     }
     runs.retain(|run| run.chars > 0);
-    Row::of(y, size, runs)
+    Ok(Row::of(y, size, runs))
 }
 
-/// The rows' runs that lie inside a box.
-pub(super) fn rows_inside(rows: &[Row], bounds: &Bounds) -> Vec<Row> {
-    rows.iter()
-        .filter(|row| row.y > bounds.bottom - 1.0 && row.y < bounds.top)
-        .filter_map(|row| {
-            let inside = row.runs.iter().copied().filter(|run| {
-                let centre = run.centre();
-                centre > bounds.left - 2.0 && centre < bounds.right + 2.0
-            });
-            Row::of(row.y, row.size, inside.collect())
-        })
-        .collect()
+/// The rows' runs that lie inside a box. Every row is a look, and so is
+/// every run on one that is as high as the box.
+pub(super) fn rows_inside(
+    rows: &[Row],
+    bounds: &Bounds,
+    budget: &mut Budget,
+) -> Result<Vec<Row>, TooCrowded> {
+    budget.spend(rows.len())?;
+    let mut out = Vec::new();
+    for row in rows {
+        if row.y <= bounds.bottom - 1.0 || row.y >= bounds.top {
+            continue;
+        }
+        budget.spend(row.runs.len())?;
+        let inside = row.runs.iter().copied().filter(|run| {
+            let centre = run.centre();
+            centre > bounds.left - 2.0 && centre < bounds.right + 2.0
+        });
+        out.extend(Row::of(row.y, row.size, inside.collect()));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::budget::counted;
     use super::super::tests::item;
     use super::*;
 
-    fn runs(items: &[TextItem], upright: &[Rule]) -> Vec<usize> {
+    fn rows(items: &[TextItem], upright: &[Rule]) -> (Vec<Row>, usize) {
         let texts: Vec<&TextItem> = items.iter().collect();
-        rows_of(&texts, upright)
-            .iter()
-            .map(|row| row.runs.len())
-            .collect()
+        counted(|budget| rows_of(&texts, upright, budget))
+    }
+
+    fn runs(items: &[TextItem], upright: &[Rule]) -> Vec<usize> {
+        let (rows, _) = rows(items, upright);
+        rows.iter().map(|row| row.runs.len()).collect()
     }
 
     #[test]
@@ -300,8 +320,7 @@ mod tests {
     fn a_leader_marks_the_run_it_leads_to() {
         let leading = item("Terraces ........", 72.0, 700.0);
         let led_to = item("12", 160.0, 700.0);
-        let texts = [&leading, &led_to];
-        let rows = rows_of(&texts, &[]);
+        let (rows, _) = rows(&[leading, led_to], &[]);
         let led: Vec<bool> = rows[0].runs.iter().map(|run| run.after_leader).collect();
         assert_eq!(led, [false, true]);
         assert_eq!(rows[0].runs[1].digits, 2, "the leader's end holds nothing");
@@ -317,6 +336,31 @@ mod tests {
         };
         assert_eq!(runs(&words, &[]), [1]);
         assert_eq!(runs(&words, &[rule]), [2]);
+        // Every rule between two words is a look, until one parts them.
+        let short = Rule { to: 695.0, ..rule };
+        let elsewhere = Rule { at: 200.0, ..rule };
+        assert_eq!(rows(&words, &[short, short, rule, rule, elsewhere]).1, 3);
+    }
+
+    #[test]
+    fn a_box_takes_the_runs_whose_middle_is_in_it() {
+        let mut items = Vec::new();
+        for row in 0_u8..5 {
+            let y = 700.0 - 12.0 * f32::from(row);
+            items.extend([72.0, 200.0, 300.0].map(|x| item("ab", x, y)));
+        }
+        let (rows, _) = rows(&items, &[]);
+        let bounds = Bounds {
+            left: 190.0,
+            bottom: 670.0,
+            right: 400.0,
+            top: 695.0,
+        };
+        let (inside, looks) = counted(|budget| rows_inside(&rows, &bounds, budget));
+        let taken: Vec<(f32, usize)> = inside.iter().map(|row| (row.y, row.runs.len())).collect();
+        assert_eq!(taken, [(688.0, 2), (676.0, 2)]);
+        // Five rows, and the three runs on each of the two that are in it.
+        assert_eq!(looks, 5 + 6);
     }
 
     #[test]

@@ -9,7 +9,8 @@
 //!
 //! Each page has one line with `page` in the `what` column and no measures,
 //! so a page without a candidate is still counted, and one `candidate` line
-//! for each candidate. Boxes are shares of the page as its text reads.
+//! for each candidate. Boxes are shares of the page as its text reads. A page
+//! too crowded to judge has no line, and is named on standard error.
 
 use std::error::Error;
 use std::io::{BufRead, Write};
@@ -58,6 +59,13 @@ fn page_lines(path: &str, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
             width,
             height,
         });
+        let found = match found {
+            Ok(found) => found,
+            Err(error) => {
+                eprintln!("{path}, page {page_no}: {error}");
+                continue;
+            }
+        };
         let head = format!("{name}\t{page_no}");
         writeln!(out, "{head}\tpage{}", "\t0".repeat(4 + Measure::COUNT))?;
         for candidate in &found {

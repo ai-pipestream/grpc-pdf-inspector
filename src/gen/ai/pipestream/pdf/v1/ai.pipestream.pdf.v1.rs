@@ -1868,8 +1868,7 @@ pub mod parse_pdf_response {
 /// its cells are: it names pages in whose tables `PdfOptions.emit_tables`
 /// finds nothing, and now and then a page that has none. It is judged from
 /// where the extraction found the text and the rules, at a fraction of a
-/// millisecond a page. A page with more than a mebibyte of text or 20,000
-/// runs is not judged, and so is not named.
+/// millisecond a page.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct TablePages {
     /// The pages, 1-indexed, in requested page order. Empty when no page looks
@@ -1877,6 +1876,13 @@ pub struct TablePages {
     /// looked.
     #[prost(uint32, repeated, tag="1")]
     pub pages: ::prost::alloc::vec::Vec<u32>,
+    /// The pages nothing is known about, 1-indexed, in requested page order.
+    /// None of them is in `pages`. What judging a page may cost is bounded, and
+    /// it is given up on when it holds more than a mebibyte of text, or when
+    /// looking at its runs and rules together takes longer than that before a
+    /// table is found. A sheet of 50,000 cells is judged.
+    #[prost(uint32, repeated, tag="2")]
+    pub not_judged: ::prost::alloc::vec::Vec<u32>,
 }
 /// PageDocument is one page's share of the Document fold, sent right after
 /// that page's `page` event when `PdfOptions.emit_page_documents` is set.

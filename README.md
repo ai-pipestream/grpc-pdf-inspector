@@ -147,7 +147,9 @@ per-page OCR verdicts and the garble score.
   rendered, whether or not its cells can be taken apart. Judged from where
   the runs and the rules sit, by weights fitted to pages people marked by
   hand (`tools/table_pages`): on pages of documents the fit never saw it
-  names 91 of 100 that hold a table and 8 of 100 that do not.
+  names 91 of 100 that hold a table and 8 of 100 that do not. What it may
+  cost to judge a page is bounded, and a page it had to give up on is named
+  apart, in `not_judged`.
 - **`page.invisible`** — with `report_invisible` set, the runs the page drew
   with text rendering mode 3, each with its box. They are not in the
   markdown, because no reader saw them, except on a scanned page with no

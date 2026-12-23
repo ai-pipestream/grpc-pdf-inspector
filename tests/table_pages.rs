@@ -230,6 +230,7 @@ fn measured(content: String) -> Vec<Candidate> {
             width,
             height,
         });
+        let found = found.expect("the page is not too crowded to judge");
         done.send(found).expect("the test is waiting");
     });
     waiting
@@ -237,16 +238,49 @@ fn measured(content: String) -> Vec<Candidate> {
         .expect("one page is measured in well under a second")
 }
 
+/// A page of the usual size that draws `content`.
+fn plain(content: String) -> FramedPage {
+    FramedPage {
+        content,
+        ..FramedPage::default()
+    }
+}
+
 fn document(pages: impl IntoIterator<Item = String>) -> Vec<u8> {
-    common::framed_pages_pdf(
-        pages
-            .into_iter()
-            .map(|content| FramedPage {
-                content,
-                ..FramedPage::default()
-            })
-            .collect(),
-    )
+    common::framed_pages_pdf(pages.into_iter().map(plain).collect())
+}
+
+/// A page drawn to be slow. At the top are 97 lines, each parted 196 times by
+/// leaders set so narrow that all the gaps stand in one place. Around them
+/// are 195 frames, one inside the other, and each has two cells of its own
+/// below the lines, so that each could be a table with all the lines in it.
+fn frames_in_frames_page() -> FramedPage {
+    const FRAMES: u32 = 195;
+    const RIGHT: u32 = 1700;
+    const TOP: u32 = 2130;
+
+    let mut page = String::new();
+    for frame in 0..FRAMES {
+        let (left, line) = (10 + 8 * frame, 320 + 7 * frame);
+        let low = 10.0 + 1.5 * f64::from(frame);
+        for y in [low, f64::from(TOP) - low] {
+            page += &format!("0.6 w {left} {y} m {RIGHT} {y} l S\n");
+        }
+        page += &rule((left + 4, line), (left + 4, line + 6));
+        page += &text(left + 1, line + 1, 3, "a");
+        page += &text(left + 6, line + 1, 3, "b");
+    }
+    let leaders = "a....".repeat(196);
+    for line in 0..97 {
+        let y = 1690.0 + 1.41 * f64::from(line);
+        page += &format!("BT /F1 1 Tf 1590 {y:.2} Td (a) Tj ET\n");
+        page += &format!("BT /F1 40 Tf 0.01 Tz 1595 {y:.2} Td ({leaders}) Tj ET\n");
+    }
+    FramedPage {
+        content: page,
+        media_box: [0, 0, RIGHT.into(), TOP.into()],
+        ..FramedPage::default()
+    }
 }
 
 /// Six pages, of which the second, fourth and sixth hold a table.
@@ -351,6 +385,27 @@ fn a_rectangle_no_number_can_hold_is_no_rule() {
         let found = measured(borderless_table_page() + &drawn);
         assert!(found.iter().any(Candidate::is_table), "{drawn}: {found:?}");
     }
+}
+
+#[tokio::test]
+async fn a_page_too_crowded_to_judge_is_told_from_one_without_a_table() {
+    let harness = common::start().await;
+    let pages = common::framed_pages_pdf(vec![
+        plain(prose_page()),
+        frames_in_frames_page(),
+        plain(borderless_table_page()),
+        frames_in_frames_page(),
+    ]);
+    let events = harness.parse(&pages, asking()).await.expect("it parses");
+    let named = events.iter().find_map(|event| match event {
+        pb::parse_pdf_response::Event::TablePages(named) => Some(named.clone()),
+        _ => None,
+    });
+    let expected = pb::TablePages {
+        pages: vec![3],
+        not_judged: vec![2, 4],
+    };
+    assert_eq!(named, Some(expected));
 }
 
 #[tokio::test]

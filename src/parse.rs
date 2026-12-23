@@ -663,26 +663,27 @@ fn parse(
             // rendered: a caller that reads those pages some other way can
             // start on them now.
             if options.report_table_pages {
-                let mut pages = Vec::new();
+                let mut named = pb::TablePages::default();
                 for page_no in selection.pages(detected.page_count) {
                     check(guard)?;
                     let (width, height) = frames
                         .get(&page_no)
                         .map_or((612.0, 792.0), crate::frame::PageFrame::layout_size);
-                    if table_evidence::holds_table(&table_evidence::Page {
+                    let judged = table_evidence::holds_table(&table_evidence::Page {
                         page_no,
                         items: of_page(&by_page, page_no),
                         rects: of_page(&rects, page_no),
                         lines: of_page(&lines, page_no),
                         width,
                         height,
-                    }) {
-                        pages.push(page_no);
+                    });
+                    match judged {
+                        Ok(true) => named.pages.push(page_no),
+                        Ok(false) => {}
+                        Err(table_evidence::TooCrowded) => named.not_judged.push(page_no),
                     }
                 }
-                events.send(pb::parse_pdf_response::Event::TablePages(pb::TablePages {
-                    pages,
-                }))?;
+                events.send(pb::parse_pdf_response::Event::TablePages(named))?;
             }
 
             // The document's own structure tree, when anyone wants it.
