@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::gutters::{coverage, sides_of};
 use crate::text_utils::{effective_width, sort_line_items};
 use crate::types::{TextItem, TextLine};
 use log::debug;
@@ -173,21 +174,18 @@ pub fn detect_columns(items: &[TextItem], page: u32, page_has_table: bool) -> Ve
     // a page that also has single-column introduction text).
     let wide_threshold = page_width * 0.6;
     let num_bins = ((page_width / bin_width).ceil() as usize).clamp(1, MAX_BINS);
-    let mut histogram = vec![0u32; num_bins];
-
-    for item in &page_items {
-        let w = effective_width(item);
-        if w > wide_threshold {
-            continue;
-        }
-        let left = ((item.x - x_min) / bin_width).floor() as usize;
-        let right = (((item.x + w) - x_min) / bin_width).ceil() as usize;
-        let left = left.min(num_bins);
-        let right = right.min(num_bins);
-        for count in histogram.iter_mut().take(right).skip(left) {
-            *count += 1;
-        }
-    }
+    let histogram = coverage(
+        page_items.iter().filter_map(|item| {
+            let w = effective_width(item);
+            if w > wide_threshold {
+                return None;
+            }
+            let left = ((item.x - x_min) / bin_width).floor() as usize;
+            let right = (((item.x + w) - x_min) / bin_width).ceil() as usize;
+            Some((left.min(num_bins), right.min(num_bins)))
+        }),
+        num_bins,
+    );
 
     // Find the noise threshold: bins with count <= max_count * NOISE_FRACTION are "empty"
     let max_count = *histogram.iter().max().unwrap_or(&0);
@@ -777,10 +775,11 @@ fn find_relative_valleys(
         let mut best_c = f32::MAX;
         for (vi, v) in valleys.iter().enumerate() {
             let mid = (v.0 + v.1) / 2;
-            // Find the candidate closest to this valley's midpoint
-            if let Some(c) = candidates
+            // Find the candidate closest to this valley's midpoint; they ascend
+            let near = candidates.partition_point(|(b, _, _)| b + 5 < mid);
+            if let Some(c) = candidates[near..]
                 .iter()
-                .filter(|(b, _, _)| (*b as isize - mid as isize).unsigned_abs() <= 5)
+                .take_while(|(b, _, _)| *b <= mid + 5)
                 .map(|(_, _, c)| *c)
                 .reduce(f32::min)
             {
@@ -794,33 +793,6 @@ fn find_relative_valleys(
     }
 
     valleys
-}
-
-/// Detect whether a side of a gutter consists predominantly of list-marker
-/// glyphs (•, ●, ○, ◦, ▪, ▫, ◆, ◇). A column of bullets on the left margin
-/// creates a spurious histogram valley between the bullet and the content.
-/// Treating it as a real column splits each list item's text across two
-/// "columns," so we reject these candidates.
-fn is_list_marker_column(items: &[&&TextItem]) -> bool {
-    const LIST_MARKERS: &[char] = &['•', '●', '○', '◦', '▪', '▫', '◆', '◇', '■', '□'];
-    if items.is_empty() {
-        return false;
-    }
-    let marker_count = items
-        .iter()
-        .filter(|i| {
-            let t = i.text.trim();
-            let mut chars = t.chars();
-            match (chars.next(), chars.next()) {
-                (Some(c), None) => LIST_MARKERS.contains(&c),
-                _ => false,
-            }
-        })
-        .count();
-    // Require ≥80% of items on this side to be standalone markers. A handful
-    // of non-marker items (stray page numbers, footnote refs) shouldn't
-    // defeat the check.
-    marker_count as f32 / items.len() as f32 >= 0.8
 }
 
 /// Validate valley candidates with vertical consistency checks and build column regions.
@@ -864,48 +836,29 @@ fn validate_and_build_columns(
     let y_range = y_max - y_min;
 
     // Validate each valley with vertical consistency
+    let gutter_centers: Vec<f32> = valleys
+        .iter()
+        .map(|&(start, end)| {
+            let gutter_left = x_min + start as f32 * bin_width;
+            let gutter_right = x_min + end as f32 * bin_width;
+            (gutter_left + gutter_right) / 2.0
+        })
+        .collect();
+    let sides = sides_of(&gutter_centers, page_items, center_assign);
     let mut valid_valleys: Vec<(usize, usize, usize, usize)> = Vec::new();
-    for &(start, end) in valleys {
-        let gutter_left = x_min + start as f32 * bin_width;
-        let gutter_right = x_min + end as f32 * bin_width;
-        let gutter_center = (gutter_left + gutter_right) / 2.0;
-
-        // Collect items on each side of the gutter.
-        // Center-based: use item midpoint (better for justified text).
-        // Edge-based: use item right edge (original behavior).
-        let left_items: Vec<&&TextItem> = page_items
-            .iter()
-            .filter(|i| {
-                if center_assign {
-                    i.x + effective_width(i) / 2.0 <= gutter_center
-                } else {
-                    i.x + effective_width(i) <= gutter_center
-                }
-            })
-            .collect();
-        let right_items: Vec<&&TextItem> = page_items
-            .iter()
-            .filter(|i| {
-                if center_assign {
-                    i.x + effective_width(i) / 2.0 > gutter_center
-                } else {
-                    i.x >= gutter_center
-                }
-            })
-            .collect();
-
+    for (&(start, end), (left, right)) in valleys.iter().zip(sides) {
         // Require both sides to have items. Symmetric layout needs min_items
         // on each side. Asymmetric layouts (sidebars) are accepted when the
         // dominant side has ≥ min_items and the smaller side has ≥ 3 items.
-        let (smaller, larger) = if left_items.len() <= right_items.len() {
-            (left_items.len(), right_items.len())
+        let (smaller, larger) = if left.items <= right.items {
+            (left, right)
         } else {
-            (right_items.len(), left_items.len())
+            (right, left)
         };
-        if larger < min_items || smaller < 3 {
+        if larger.items < min_items || smaller.items < 3 {
             debug!(
                 "  valley rejected: counts smaller={} larger={}",
-                smaller, larger
+                smaller.items, larger.items
             );
             continue;
         }
@@ -914,34 +867,15 @@ fn validate_and_build_columns(
         // markers (bullets aligned at the left margin). This is a common
         // pattern in PDFs where ● starts each list item: histogram detection
         // sees the gap between bullet and content as a gutter.
-        let smaller_items: &[&&TextItem] = if left_items.len() <= right_items.len() {
-            &left_items
-        } else {
-            &right_items
-        };
-        if is_list_marker_column(smaller_items) {
+        if smaller.is_list_marker_column() {
             debug!("  valley rejected: list-marker column");
             continue;
         }
 
         // Check vertical overlap
         if y_range > 0.0 {
-            let left_y_min = left_items.iter().map(|i| i.y).fold(f32::INFINITY, f32::min);
-            let left_y_max = left_items
-                .iter()
-                .map(|i| i.y)
-                .fold(f32::NEG_INFINITY, f32::max);
-            let right_y_min = right_items
-                .iter()
-                .map(|i| i.y)
-                .fold(f32::INFINITY, f32::min);
-            let right_y_max = right_items
-                .iter()
-                .map(|i| i.y)
-                .fold(f32::NEG_INFINITY, f32::max);
-
-            let overlap_min = left_y_min.max(right_y_min);
-            let overlap_max = left_y_max.min(right_y_max);
+            let overlap_min = left.y_min.max(right.y_min);
+            let overlap_max = left.y_max.min(right.y_max);
             let overlap = (overlap_max - overlap_min).max(0.0);
 
             if overlap / y_range < min_vertical_span {
@@ -956,7 +890,7 @@ fn validate_and_build_columns(
             }
         }
 
-        valid_valleys.push((start, end, left_items.len(), right_items.len()));
+        valid_valleys.push((start, end, left.items, right.items));
     }
 
     if valid_valleys.is_empty() {
@@ -4051,32 +3985,6 @@ mod tests {
             1,
             "Bullet markers aligned at left margin should not be treated as their own column"
         );
-    }
-
-    #[test]
-    fn is_list_marker_column_detects_bullets() {
-        let items = vec![
-            make_item(1, 90.0, 100.0, "●"),
-            make_item(1, 90.0, 114.0, "●"),
-            make_item(1, 90.0, 128.0, "●"),
-            make_item(1, 90.0, 142.0, "●"),
-        ];
-        let refs: Vec<&TextItem> = items.iter().collect();
-        let wrapped: Vec<&&TextItem> = refs.iter().collect();
-        assert!(is_list_marker_column(&wrapped));
-    }
-
-    #[test]
-    fn is_list_marker_column_rejects_prose() {
-        let items = vec![
-            make_item(1, 30.0, 100.0, "Regular prose line"),
-            make_item(1, 30.0, 114.0, "Another sentence"),
-            make_item(1, 30.0, 128.0, "Third line"),
-            make_item(1, 30.0, 142.0, "Fourth line"),
-        ];
-        let refs: Vec<&TextItem> = items.iter().collect();
-        let wrapped: Vec<&&TextItem> = refs.iter().collect();
-        assert!(!is_list_marker_column(&wrapped));
     }
 
     #[test]

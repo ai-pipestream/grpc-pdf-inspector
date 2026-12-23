@@ -261,6 +261,14 @@ reasons in `docs/capture-deferrals.md`.
   any form it invokes. `extract_text_with_positions_rects_and_forms_mem_with_ocr_layer`
   dropped the verdict; `OcrLayerExtraction.gid_encoded_pages` carries it.
 
+- **The column detector looks at each run once** (`src/extractor/gutters.rs`,
+  `src/extractor/layout.rs`). It went through every run of the page again
+  for every gap it found between them, four times over, and a page can be
+  drawn to have about as many gaps as runs: one of 1,500 columns took 17
+  seconds before a line of it was rendered. What lies left and right of all
+  the gaps is now added up in one pass, and so is how much lies over each
+  bin of the histogram. The columns found are the same.
+
 ## How the patches are kept auditable
 
 The copy landed in its own commit, with the tree building and testing
