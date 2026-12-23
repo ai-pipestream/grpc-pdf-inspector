@@ -1876,11 +1876,14 @@ pub struct TablePages {
     /// looked.
     #[prost(uint32, repeated, tag="1")]
     pub pages: ::prost::alloc::vec::Vec<u32>,
-    /// The pages nothing is known about, 1-indexed, in requested page order.
-    /// None of them is in `pages`. What judging a page may cost is bounded, and
-    /// it is given up on when it holds more than a mebibyte of text, or when
-    /// looking at its runs and rules together takes longer than that before a
+    /// The pages that were given up on, 1-indexed, in requested page order.
+    /// None of them is in `pages`. What judging a page may cost is bounded: one
+    /// with more than a mebibyte of text is not judged, and neither is one whose
+    /// runs and rules would have to be looked at millions of times before a
     /// table is found. A sheet of 50,000 cells is judged.
+    ///
+    /// A page without text of its own, such as a scan, has nothing to judge and
+    /// is in neither list. `PdfInfo.pages_needing_ocr` is where to look for it.
     #[prost(uint32, repeated, tag="2")]
     pub not_judged: ::prost::alloc::vec::Vec<u32>,
 }

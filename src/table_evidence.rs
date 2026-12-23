@@ -695,6 +695,20 @@ mod tests {
     }
 
     #[test]
+    fn a_sheet_with_some_of_its_cells_shaded_is_judged() {
+        // Nothing else is drawn. The edges of the shaded cells are rules, and
+        // most runs have hundreds of them beside them and none that closes
+        // their cell.
+        let items = sheet(178, 45);
+        let shaded: Vec<PdfRect> = (0..items.len())
+            .filter(|at| (at.wrapping_mul(2_654_435_761) >> 7) % 1024 < 102)
+            .map(|at| rect(items[at].x - 5.0, items[at].y - 2.0, 30.0, 12.0))
+            .collect();
+        assert!((700..900).contains(&shaded.len()), "{}", shaded.len());
+        assert_eq!(holds_table(&page_around(&items, &shaded)), Ok(true));
+    }
+
+    #[test]
     fn a_page_with_more_text_than_may_be_judged_is_given_up() {
         let mut wordy = sheet(6, 3);
         assert!(holds_table(&page_around(&wordy, &[])).is_ok());
@@ -727,6 +741,26 @@ mod tests {
         assert!(candidates(&sheet).is_err(), "250 looks at one sheet");
         // The sheet is seen before the first of its frames is.
         assert_eq!(holds_table(&sheet), Ok(true));
+    }
+
+    #[test]
+    fn measuring_a_candidate_looks_at_every_row_and_every_cell() {
+        let items = sheet(30, 4);
+        let boxes = [0.0, 30.0, 60.0].map(|x| rect(x - 5.0, 118.0, 30.0, 12.0));
+        let page = page_around(&items, &boxes);
+        let read = |budget: &mut Budget| Evidence::of(&page, items.iter().collect(), budget);
+        let (evidence, _) = budget::counted(read);
+        assert_eq!((evidence.rows.len(), evidence.cells.len()), (30, 3));
+        // Above everything, so nothing else is looked at.
+        let bounds = Bounds {
+            left: 0.0,
+            bottom: 900.0,
+            right: 100.0,
+            top: 950.0,
+        };
+        let measure =
+            |budget: &mut Budget| evidence.measure(&evidence.rows, &[], Some(bounds), budget);
+        assert_eq!(budget::counted(measure).1, 30 + 3 + 4);
     }
 
     #[test]

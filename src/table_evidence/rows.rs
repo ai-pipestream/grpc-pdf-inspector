@@ -336,10 +336,16 @@ mod tests {
         };
         assert_eq!(runs(&words, &[]), [1]);
         assert_eq!(runs(&words, &[rule]), [2]);
-        // Every rule between two words is a look, until one parts them.
-        let short = Rule { to: 695.0, ..rule };
         let elsewhere = Rule { at: 200.0, ..rule };
-        assert_eq!(rows(&words, &[short, short, rule, rule, elsewhere]).1, 3);
+        assert_eq!(runs(&words, &[elsewhere]), [1]);
+        // The rules between two words are tried until one parts them,
+        // sixteen in one look.
+        let looks = |short: usize, whole: usize| {
+            let short = [Rule { to: 695.0, ..rule }].repeat(short);
+            rows(&words, &[short, [rule].repeat(whole)].concat()).1
+        };
+        assert_eq!([looks(0, 0), looks(16, 0), looks(17, 0)], [0, 1, 2]);
+        assert_eq!([looks(0, 40), looks(16, 40)], [1, 2]);
     }
 
     #[test]

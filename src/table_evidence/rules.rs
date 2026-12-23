@@ -23,6 +23,11 @@ const RULES_LOOKED_AT: usize = 256;
 /// the page is a drawing.
 const MAX_RULES: usize = 3000;
 
+/// How many of them are tried in the time of one look. A sheet with some
+/// cells shaded has hundreds of rules beside every run and few that close
+/// one.
+const RULES_A_LOOK: usize = 16;
+
 /// How many cells are held against a line in the time of one look.
 const SPANS_A_LOOK: usize = 64;
 
@@ -115,7 +120,7 @@ pub(super) struct Cell {
 }
 
 /// Whether an upright rule stands between `left` and `right` and runs from
-/// `low` to `high`. Every rule that stands there is a look.
+/// `low` to `high`.
 pub(super) fn crosses(
     upright: &[Rule],
     (left, right): (f32, f32),
@@ -123,33 +128,25 @@ pub(super) fn crosses(
     budget: &mut Budget,
 ) -> Result<bool, TooCrowded> {
     let first = upright.partition_point(|rule| rule.at < left);
-    for rule in upright[first..]
-        .iter()
-        .take(RULES_LOOKED_AT)
-        .take_while(|rule| rule.at <= right)
-    {
-        budget.spend(1)?;
-        if rule.from <= low && rule.to >= high {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let between = (first..upright.len()).take_while(|&index| upright[index].at <= right);
+    let parts = |index: usize| upright[index].from <= low && upright[index].to >= high;
+    Ok(nearest(between, parts, budget)?.is_some())
 }
 
-/// The first of `rules`, given by their places, that `closes` a cell. Every
-/// rule tried is a look.
+/// The first of `rules`, given by their places, that is `wanted`, when it is
+/// among as many as are looked at.
 fn nearest(
     rules: impl Iterator<Item = usize>,
-    closes: impl Fn(usize) -> bool,
+    wanted: impl Fn(usize) -> bool,
     budget: &mut Budget,
 ) -> Result<Option<usize>, TooCrowded> {
-    for index in rules.take(RULES_LOOKED_AT) {
-        budget.spend(1)?;
-        if closes(index) {
-            return Ok(Some(index));
-        }
-    }
-    Ok(None)
+    let mut tried = 0_usize;
+    let found = rules
+        .take(RULES_LOOKED_AT)
+        .inspect(|_| tried += 1)
+        .find(|index| wanted(*index));
+    budget.spend(tried.div_ceil(RULES_A_LOOK))?;
+    Ok(found)
 }
 
 /// The page's rules: thin rectangles, line segments, and the edges of the
@@ -541,29 +538,49 @@ mod tests {
 
     #[test]
     fn a_cell_looks_no_further_than_the_rules_that_close_it() {
-        // Three by three cells, and a run in the middle one.
+        // A run in the middle of a hundred by a hundred cells.
         let mut rects = Vec::new();
-        for row in 0_u8..3 {
-            for column in 0_u8..3 {
-                let (x, y) = (
-                    72.0 + 60.0 * f32::from(column),
-                    600.0 + 20.0 * f32::from(row),
-                );
+        for row in 0_u8..100 {
+            for column in 0_u8..100 {
+                let (x, y) = (60.0 * f32::from(column), 20.0 * f32::from(row));
                 rects.push(rect(x, y, 60.0, 20.0));
             }
         }
-        let (found, looks) = cells(&[item("ab", 150.0, 625.0)], &rects);
+        let (found, looks) = cells(&[item("ab", 3010.0, 1005.0)], &rects);
         let [Cell { bounds, .. }] = found[..] else {
             panic!("one run is in one cell: {found:?}");
         };
         let expected = Bounds {
-            left: 132.0,
-            bottom: 620.0,
-            right: 192.0,
-            top: 640.0,
+            left: 3000.0,
+            bottom: 1000.0,
+            right: 3060.0,
+            top: 1020.0,
         };
         assert_eq!(bounds, expected);
-        assert_eq!(looks, 4, "one rule on each side");
+        assert_eq!(looks, 4, "the first rule on each side");
+    }
+
+    #[test]
+    fn a_cell_ends_where_its_level_rules_do_when_what_closes_it_is_too_far_on() {
+        let right_end = |misses: u16| {
+            let mut rects = vec![
+                rect(0.0, 600.0, 2000.0, 0.5),
+                rect(0.0, 650.0, 2000.0, 0.5),
+                rect(1000.0, 600.0, 0.5, 50.0),
+            ];
+            // Between the run and that last one, and below both.
+            rects.extend((0..misses).map(|n| rect(200.0 + 2.0 * f32::from(n), 400.0, 0.5, 100.0)));
+            let (found, looks) = cells(&[item("ab", 150.0, 625.0)], &rects);
+            let [Cell { bounds, .. }] = found[..] else {
+                panic!("one run is in one cell: {found:?}");
+            };
+            (bounds.right, looks)
+        };
+        // One look for each level rule, and one for every sixteen upright.
+        assert_eq!(right_end(0), (1000.25, 2 + 1));
+        assert_eq!(right_end(16), (1000.25, 2 + 2));
+        assert_eq!(right_end(255), (1000.25, 2 + 256 / RULES_A_LOOK));
+        assert_eq!(right_end(256), (2000.0, 2 + 256 / RULES_A_LOOK));
     }
 
     #[test]

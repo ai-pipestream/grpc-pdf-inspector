@@ -11,12 +11,12 @@
 //! past it.
 
 /// The most text a page may hold and still be judged, in bytes. What is made
-/// of it here takes some forty times the memory.
+/// of it here takes some sixty times the memory.
 pub(super) const MAX_TEXT: usize = 1 << 20;
 
 /// The most looks one page may take. The busiest of the 35,980 pages this was
-/// fitted to and checked on takes under 150,000, and a sheet of 50,000 cells
-/// closed by rules a million and a half.
+/// fitted to and checked on takes 104,137, and a sheet of 50,000 cells closed
+/// by rules a million and a half.
 pub(super) const MAX_LOOKS: usize = 2_000_000;
 
 /// The page holds more than may be looked at, so whether it has a table is

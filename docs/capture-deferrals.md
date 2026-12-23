@@ -457,6 +457,20 @@ preserve the marks.
 - *Tests*: `tests/text_fidelity.rs`, one fixture in a packed and a kerned
   layout; unit tests next to the crate's in `text_utils.rs`.
 
+**Hostile-input review (2026-12-23): as many columns as runs.** The column
+detector looked at every run of a page again for every gap between them. A
+page 120,100 points wide with 1,500 columns of 100 runs each, 6.6 MB
+uncompressed, spent 17 seconds there, and as long again when the caller
+asked which pages hold a table.
+
+- *Patch* `273f7e7`: `src/extractor/gutters.rs`. What lies left and right of
+  every gap is added up in one pass over the runs, and the histogram the
+  gaps are found in counts where each run begins and ends.
+- *Measured*: that page takes 14 milliseconds there. On 35,980 pages of
+  DocLayNet, ParseBench and research papers the columns are the same.
+- *Tests*: the crate's `gutters` module, against counting the slow way on
+  made-up pages and with a page of 1,499 gaps.
+
 ### What the patches did not change
 
 The FULL layout verdict and the per-page OCR reasons are computed from the
