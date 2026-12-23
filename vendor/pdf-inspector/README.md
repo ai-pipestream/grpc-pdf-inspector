@@ -260,6 +260,14 @@ reasons in `docs/capture-deferrals.md`.
   flag when a show operator in one of them adds a run, on the page or in
   any form it invokes. `extract_text_with_positions_rects_and_forms_mem_with_ocr_layer`
   dropped the verdict; `OcrLayerExtraction.gid_encoded_pages` carries it.
+- **Forms inside forms need no deeper stack** (`src/xobject_walk.rs`,
+  `src/detector.rs`, `src/tounicode.rs`). A form can draw a form that draws
+  a form. The three functions that go through them, for the text and the
+  images detection counts and for the fonts with a ToUnicode CMap, called
+  themselves for each, and some five thousand forms ran a thread with two
+  megabytes of stack out of it, which ends the process and not the call.
+  They keep their place in a list now, and meet the same streams in the
+  same order.
 
 - **The column detector looks at each run once** (`src/extractor/gutters.rs`,
   `src/extractor/layout.rs`). It went through every run of the page again
