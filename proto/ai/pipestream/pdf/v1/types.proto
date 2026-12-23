@@ -212,6 +212,19 @@ message PdfOptions {
   // back, and every item crosses the wire once instead of twice. Ignored
   // unless both flags are set. Default false.
   bool document_without_items = 14;
+
+  // Name the pages that look like they hold a table, as one `table_pages`
+  // event before the first page's events. Default false.
+  //
+  // This is a routing answer, for a caller that can read a table with
+  // something heavier than the detectors here and wants to send it only
+  // the pages worth it, while the rest are still being rendered. It says
+  // "there is a table here", not where its cells are: it names pages in
+  // whose tables `emit_tables` finds nothing, and now and then a page that
+  // has none. It is judged from where the extraction found the text and
+  // the rules, at a fraction of a millisecond a page. FULL mode only, and
+  // not with a password.
+  bool report_table_pages = 15;
 }
 
 // TableKind separates a real data table from a table of contents.
@@ -283,6 +296,13 @@ message PageTables {
 
   // The tables, in reading order.
   repeated TableRegion tables = 2;
+}
+
+// TablePages names the pages that look like they hold a table.
+message TablePages {
+  // The pages, 1-indexed, in requested page order. Empty when no page
+  // looks like it holds one.
+  repeated uint32 pages = 1;
 }
 
 // Rect is an axis-aligned rectangle on the page as it is displayed.

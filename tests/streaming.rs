@@ -133,6 +133,9 @@ async fn info_arrives_before_extraction_runs() {
             pb::parse_pdf_response::Event::PageDocument(_) => {
                 panic!("a `page_document` event without `emit_page_documents`")
             }
+            pb::parse_pdf_response::Event::TablePages(_) => {
+                panic!("a `table_pages` event without `report_table_pages`")
+            }
         }
     }
     assert!(matches!(

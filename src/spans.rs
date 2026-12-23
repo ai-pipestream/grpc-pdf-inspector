@@ -21,28 +21,31 @@ use pdf_inspector::{PdfForm, TextItem};
 use crate::frame::{PageFrame, raw_rect};
 use crate::proto::v1 as pb;
 
-/// Group the document's items by their 1-indexed page.
+/// Group what a walk of the whole document returned by the 1-indexed page
+/// each piece says it is on, in the order the walk met them.
 ///
 /// A `BTreeMap` rather than a `HashMap`: pages are emitted in ascending
 /// order for the whole-document case, and a map that already knows its own
 /// order is one less thing to sort.
 #[must_use]
-pub fn by_page(items: Vec<TextItem>) -> BTreeMap<u32, Vec<TextItem>> {
-    let mut pages: BTreeMap<u32, Vec<TextItem>> = BTreeMap::new();
-    for item in items {
-        pages.entry(item.page).or_default().push(item);
+pub fn grouped<T>(pieces: Vec<T>, page: impl Fn(&T) -> u32) -> BTreeMap<u32, Vec<T>> {
+    let mut pages: BTreeMap<u32, Vec<T>> = BTreeMap::new();
+    for piece in pieces {
+        pages.entry(page(&piece)).or_default().push(piece);
     }
     pages
+}
+
+/// Group the document's items by their 1-indexed page.
+#[must_use]
+pub fn by_page(items: Vec<TextItem>) -> BTreeMap<u32, Vec<TextItem>> {
+    grouped(items, |item| item.page)
 }
 
 /// Group the document's Form XObject placements by their 1-indexed page.
 #[must_use]
 pub fn forms_by_page(forms: Vec<PdfForm>) -> BTreeMap<u32, Vec<PdfForm>> {
-    let mut pages: BTreeMap<u32, Vec<PdfForm>> = BTreeMap::new();
-    for form in forms {
-        pages.entry(form.page).or_default().push(form);
-    }
-    pages
+    grouped(forms, |form| form.page)
 }
 
 /// A Form XObject placement as the wire message, placed on the displayed

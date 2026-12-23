@@ -9,9 +9,12 @@
 //! should be". A committed `.pdf` cannot express either without a second
 //! committed `.pdf`.
 
-#![allow(dead_code)] // Each test binary uses a different part of this module.
+#![allow(dead_code, unused_imports)] // Each test binary uses a different part of this module.
 
 use lopdf::{Document, Object, Stream, dictionary};
+
+mod framed;
+pub use framed::{FramedPage, framed_pages_pdf, framed_pdf, framed_pdf_with};
 
 /// Build a text-based PDF of `pages` pages.
 ///
@@ -1844,100 +1847,6 @@ pub fn landscape_pdf() -> Vec<u8> {
     bytes
 }
 
-/// A one-page document drawing `content` on a letter sheet, with the font
-/// `F1` (Helvetica) available, an optional crop box and an optional
-/// `/Rotate`: the fixture for everything about where a box lands on the
-/// page a reader sees.
-#[must_use]
-pub fn framed_pdf(content: &str, crop_box: Option<[i64; 4]>, rotate: Option<i64>) -> Vec<u8> {
-    framed_pdf_with(FramedPage {
-        content: content.to_owned(),
-        crop_box,
-        rotate: rotate.map(Object::Integer),
-        ..FramedPage::default()
-    })
-}
-
-/// What [`framed_pdf_with`] builds.
-#[derive(Debug, Clone)]
-pub struct FramedPage {
-    /// The page's content stream.
-    pub content: String,
-    /// The media box, letter when not said.
-    pub media_box: [i64; 4],
-    /// The crop box, when the page declares one.
-    pub crop_box: Option<[i64; 4]>,
-    /// `/Rotate`, as whatever object the fixture wants to write.
-    pub rotate: Option<Object>,
-}
-
-impl Default for FramedPage {
-    fn default() -> Self {
-        Self {
-            content: String::new(),
-            media_box: [0, 0, 612, 792],
-            crop_box: None,
-            rotate: None,
-        }
-    }
-}
-
-/// A one-page document drawing `page.content` with the font `F1`
-/// (Helvetica) available, under the boxes and rotation the page says.
-#[must_use]
-pub fn framed_pdf_with(page: FramedPage) -> Vec<u8> {
-    let FramedPage {
-        content,
-        media_box,
-        crop_box,
-        rotate,
-    } = page;
-    let mut doc = Document::with_version("1.5");
-    let pages_id = doc.new_object_id();
-    let font_id = doc.add_object(dictionary! {
-        "Type" => "Font",
-        "Subtype" => "Type1",
-        "BaseFont" => "Helvetica",
-    });
-    let content_id = doc.add_object(Stream::new(dictionary! {}, content.as_bytes().to_vec()));
-    let mut page = dictionary! {
-        "Type" => "Page",
-        "Parent" => pages_id,
-        "MediaBox" => media_box.iter().map(|v| Object::Integer(*v)).collect::<Vec<_>>(),
-        "Resources" => dictionary! {
-            "Font" => dictionary! { "F1" => font_id },
-        },
-        "Contents" => content_id,
-    };
-    if let Some(crop) = crop_box {
-        page.set(
-            "CropBox",
-            crop.iter().map(|v| Object::Integer(*v)).collect::<Vec<_>>(),
-        );
-    }
-    if let Some(rotate) = rotate {
-        page.set("Rotate", rotate);
-    }
-    let page_id = doc.add_object(page);
-    doc.objects.insert(
-        pages_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![Object::Reference(page_id)],
-            "Count" => 1,
-        }),
-    );
-    let catalog_id = doc.add_object(dictionary! {
-        "Type" => "Catalog",
-        "Pages" => pages_id,
-    });
-    doc.trailer.set("Root", catalog_id);
-
-    let mut bytes = Vec::new();
-    doc.save_to(&mut bytes).expect("serialize fixture");
-    bytes
-}
-
 /// Prose long enough for letter statistics to mean anything, one line per
 /// entry.
 const PROSE: [&str; 8] = [
@@ -3219,6 +3128,7 @@ pub fn shape(events: &[pb::parse_pdf_response::Event]) -> Vec<&'static str> {
             pb::parse_pdf_response::Event::Structure(_) => "structure",
             pb::parse_pdf_response::Event::Tables(_) => "tables",
             pb::parse_pdf_response::Event::PageDocument(_) => "page_document",
+            pb::parse_pdf_response::Event::TablePages(_) => "table_pages",
         })
         .collect()
 }
@@ -3247,6 +3157,19 @@ pub fn tables(events: &[pb::parse_pdf_response::Event]) -> Vec<&pb::PageTables> 
             _ => None,
         })
         .collect()
+}
+
+/// The `table_pages` event's pages, `None` when none was sent. Only when
+/// `options.report_table_pages` was set.
+#[must_use]
+pub fn table_pages(events: &[pb::parse_pdf_response::Event]) -> Option<&[u32]> {
+    let mut sent = events.iter().filter_map(|event| match event {
+        pb::parse_pdf_response::Event::TablePages(named) => Some(named.pages.as_slice()),
+        _ => None,
+    });
+    let first = sent.next();
+    assert!(sent.next().is_none(), "the pages are named once");
+    first
 }
 
 /// Every `structure` event, in the order received. Only when

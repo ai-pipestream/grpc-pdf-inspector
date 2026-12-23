@@ -243,12 +243,9 @@ impl DocumentFold {
 
     /// Fold one event of the stream.
     ///
-    /// Events the projection has no slot for are ignored rather than
-    /// refused: the fold is a projection, and an event it has no slot for
-    /// is a gap in the projection, not a parse failure. `status` is counts
-    /// and warnings, which describe the stream rather than the document; a
-    /// `document` or `page_document` event is a fold's own output, and
-    /// folding one back in would double the fragment.
+    /// An event the projection has no slot for is ignored, not refused:
+    /// `status` and `table_pages` say nothing the document holds, and a fold's
+    /// own `document` and `page_document` would double the fragment.
     pub fn consume(&mut self, event: &pb::parse_pdf_response::Event) {
         use pb::parse_pdf_response::Event;
         match event {
@@ -268,7 +265,10 @@ impl DocumentFold {
                 self.runs = Some(PageRuns::new(spans, internal, structure));
             }
             Event::Page(page) => self.on_page(page),
-            Event::Status(_) | Event::Document(_) | Event::PageDocument(_) => {}
+            Event::Status(_)
+            | Event::TablePages(_)
+            | Event::Document(_)
+            | Event::PageDocument(_) => {}
         }
     }
 

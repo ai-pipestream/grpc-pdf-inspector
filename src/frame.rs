@@ -199,6 +199,21 @@ impl PageFrame {
         }
     }
 
+    /// The page's width and height in the frame the library reads it in,
+    /// which is where its runs, rectangles and lines sit: the crop box's
+    /// sides, exchanged on a page the library turned.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)] // Sides of a page, in points.
+    pub fn layout_size(&self) -> (f32, f32) {
+        let [x0, y0, x1, y1] = self.crop;
+        let (width, height) = ((x1 - x0) as f32, (y1 - y0) as f32);
+        if self.turned {
+            (height, width)
+        } else {
+            (width, height)
+        }
+    }
+
     /// Where a user-space point is shown.
     fn display(&self, x: f64, y: f64) -> (f64, f64) {
         let [x0, y0, x1, y1] = self.crop;

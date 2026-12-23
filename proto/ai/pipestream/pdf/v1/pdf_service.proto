@@ -47,8 +47,9 @@ service PdfParseService {
   // which is why this is `info`-then-pages rather than one big response.
   //
   // A successful stream is exactly: one `info`, an optional `metadata`,
-  // then — per page, in requested page order, in FULL mode and for
-  // text-bearing documents only — an optional `structure` event, an
+  // an optional `table_pages`, then — per page, in requested page order,
+  // in FULL mode and for text-bearing documents only — an optional
+  // `structure` event, an
   // optional `tables` event, an optional `spans` event, that page's
   // `page` event, and an optional `page_document` event; then, only when
   // `options.emit_document` was set, one `document`; then one `status`.
@@ -157,6 +158,13 @@ message ParsePdfResponse {
     // `page` event. FULL mode only, and only when
     // `PdfOptions.emit_page_documents` was set.
     PageDocument page_document = 9;
+
+    // The pages that look like they hold a table, once, before the first
+    // page's events. FULL mode only, for text-bearing documents sent
+    // without a password, and only when `PdfOptions.report_table_pages`
+    // was set. Sent with no pages when none looks like it, so its absence
+    // means nobody looked.
+    TablePages table_pages = 10;
   }
 }
 

@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A page's text as rows, each split into the runs a reader sees apart.
+
+use pdf_inspector::TextItem;
+
+use super::rules::{Rule, crosses};
+use super::{Bounds, count, median};
+
+/// The space between two runs, in font sizes, that splits a row.
+pub(super) const GAP: f32 = 1.0;
+
+/// How many spaces in a row inside one run split it.
+const SPLITTING_SPACES: usize = 3;
+
+/// How many leader marks in a row (`....`) split a run.
+const SPLITTING_LEADERS: usize = 4;
+
+/// A stretch of text with no split in it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Run {
+    pub(super) x0: f32,
+    pub(super) x1: f32,
+    pub(super) chars: usize,
+    pub(super) digits: usize,
+    pub(super) letters: usize,
+    /// Characters a list marker is punctuated with.
+    pub(super) marks: usize,
+    /// A dot leader runs up to it.
+    pub(super) after_leader: bool,
+    /// A printed vertical rule parts it from the run before it.
+    pub(super) after_rule: bool,
+}
+
+impl Run {
+    /// Mostly digits: a number, a percentage, a date.
+    pub(super) const fn is_number(&self) -> bool {
+        self.digits > 0 && self.digits * 2 >= self.letters
+    }
+
+    /// Written like the marker of a list item or the number of a clause or
+    /// an equation: `•`, `a)`, `iii.`, `7.9.2.`, `(12)`. A bare `21` is not,
+    /// because that is how a table of options or codes starts its rows.
+    pub(super) const fn is_marker(&self) -> bool {
+        let named = self.digits + self.letters;
+        if named == 0 {
+            return self.chars <= 2;
+        }
+        self.marks > 0
+            && self.chars <= 10
+            && self.letters <= 4
+            && (self.letters == 0 || self.digits == 0)
+            && named + self.marks == self.chars
+    }
+
+    pub(super) fn is_prose(&self, page_width: f32) -> bool {
+        self.x1 - self.x0 > 0.24 * page_width && self.chars >= 18
+    }
+
+    pub(super) fn centre(&self) -> f32 {
+        f32::midpoint(self.x0, self.x1)
+    }
+}
+
+/// The runs on one baseline.
+#[derive(Clone, Debug)]
+pub(super) struct Row {
+    pub(super) y: f32,
+    pub(super) size: f32,
+    pub(super) runs: Vec<Run>,
+}
+
+const fn is_leader(c: char) -> bool {
+    matches!(
+        c,
+        '.' | '\u{2026}' | '_' | '\u{b7}' | '-' | '\u{2024}' | '\u{2025}'
+    )
+}
+
+const fn is_mark(c: char) -> bool {
+    matches!(c, '.' | ')' | '(' | ':' | '[' | ']')
+}
+
+/// Cut a run of text where it holds a wide space or a dot leader, and
+/// collect the pieces.
+fn pieces(item: &TextItem, out: &mut Vec<Run>) {
+    let chars: Vec<char> = item.text.chars().collect();
+    let step = item.width.max(0.1) / count(chars.len().max(1));
+    let mut start = 0;
+    let mut at = 0;
+    let mut after_leader = false;
+    let push = |from: usize, to: usize, after_leader: bool, out: &mut Vec<Run>| {
+        let text = &chars[from..to];
+        let Some(first) = text.iter().position(|c| !c.is_whitespace()) else {
+            return;
+        };
+        let last = text
+            .iter()
+            .rposition(|c| !c.is_whitespace())
+            .unwrap_or(first);
+        let text = &text[first..=last];
+        let tally = |wanted: fn(&char) -> bool| text.iter().filter(|c| wanted(c)).count();
+        out.push(Run {
+            x0: item.x + step * count(from + first),
+            x1: item.x + step * count(from + last + 1),
+            chars: tally(|c| !c.is_whitespace()),
+            digits: tally(|c| c.is_numeric()),
+            letters: tally(|c| c.is_alphabetic()),
+            marks: tally(|c| is_mark(*c)),
+            after_leader,
+            after_rule: false,
+        });
+    };
+    while at < chars.len() {
+        let from = at;
+        if chars[at].is_whitespace() {
+            while at < chars.len() && chars[at].is_whitespace() {
+                at += 1;
+            }
+            if at - from >= SPLITTING_SPACES {
+                push(start, from, after_leader, out);
+                after_leader = false;
+                start = at;
+            }
+        } else if is_leader(chars[at]) {
+            let mut marks = 0;
+            while at < chars.len() && (is_leader(chars[at]) || chars[at].is_whitespace()) {
+                marks += usize::from(is_leader(chars[at]));
+                at += 1;
+            }
+            if marks >= SPLITTING_LEADERS {
+                push(start, from, after_leader, out);
+                after_leader = true;
+                start = at;
+            }
+        } else {
+            at += 1;
+        }
+    }
+    push(start, chars.len(), after_leader, out);
+    if after_leader && start >= chars.len() {
+        // The leader ends its run, and what it leads to is the next one.
+        let end = item.x + item.width;
+        out.push(Run {
+            x0: end,
+            x1: end,
+            chars: 0,
+            digits: 0,
+            letters: 0,
+            marks: 0,
+            after_leader: true,
+            after_rule: false,
+        });
+    }
+}
+
+/// The page's rows from the top down, each split into runs.
+pub(super) fn rows_of(texts: &[&TextItem], upright: &[Rule]) -> Vec<Row> {
+    let mut texts = texts.to_vec();
+    texts.sort_by(|a, b| b.y.total_cmp(&a.y).then(a.x.total_cmp(&b.x)));
+    let mut rows = Vec::new();
+    let mut start = 0;
+    for at in 1..=texts.len() {
+        let same_line = texts.get(at).is_some_and(|item| {
+            let first = texts[start];
+            let size = first.font_size.max(item.font_size).max(4.0);
+            (first.y - item.y).abs() <= 0.35 * size
+        });
+        if !same_line {
+            if let Some(row) = row_of(&texts[start..at], upright) {
+                rows.push(row);
+            }
+            start = at;
+        }
+    }
+    rows
+}
+
+/// One row out of the runs on its baseline.
+fn row_of(items: &[&TextItem], upright: &[Rule]) -> Option<Row> {
+    let y = items.first()?.y;
+    let size = median(
+        items
+            .iter()
+            .map(|item| {
+                if item.font_size > 0.5 {
+                    item.font_size
+                } else {
+                    item.height
+                }
+            })
+            .collect(),
+        10.0,
+    )
+    .clamp(3.0, 40.0);
+    let mut parts = Vec::new();
+    for item in items {
+        pieces(item, &mut parts);
+    }
+    parts.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    let mut runs: Vec<Run> = Vec::with_capacity(parts.len());
+    for mut part in parts {
+        if let Some(last) = runs.last_mut() {
+            part.after_rule = part.x0 > last.x1 - 1.0
+                && crosses(
+                    upright,
+                    last.x1 - 1.5,
+                    part.x0 + 1.5,
+                    y + 0.1 * size,
+                    y + 0.3 * size,
+                );
+            if !part.after_rule && !part.after_leader && part.x0 - last.x1 < GAP * size {
+                if last.chars == 0 {
+                    // The end of a leader, waiting for what it leads to.
+                    last.x0 = part.x0;
+                    last.x1 = part.x1;
+                }
+                last.x1 = last.x1.max(part.x1);
+                last.chars += part.chars;
+                last.digits += part.digits;
+                last.letters += part.letters;
+                last.marks += part.marks;
+                continue;
+            }
+        }
+        runs.push(part);
+    }
+    runs.retain(|run| run.chars > 0);
+    (!runs.is_empty()).then_some(Row { y, size, runs })
+}
+
+/// The rows' runs that lie inside a box.
+pub(super) fn rows_inside(rows: &[Row], bounds: &Bounds) -> Vec<Row> {
+    rows.iter()
+        .filter(|row| row.y > bounds.bottom - 1.0 && row.y < bounds.top)
+        .filter_map(|row| {
+            let runs: Vec<Run> = row
+                .runs
+                .iter()
+                .copied()
+                .filter(|run| {
+                    let centre = run.centre();
+                    centre > bounds.left - 2.0 && centre < bounds.right + 2.0
+                })
+                .collect();
+            (!runs.is_empty()).then_some(Row {
+                y: row.y,
+                size: row.size,
+                runs,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::item;
+    use super::*;
+
+    fn runs(items: &[TextItem], upright: &[Rule]) -> Vec<usize> {
+        let texts: Vec<&TextItem> = items.iter().collect();
+        rows_of(&texts, upright)
+            .iter()
+            .map(|row| row.runs.len())
+            .collect()
+    }
+
+    #[test]
+    fn wide_spaces_and_leaders_part_a_row() {
+        assert_eq!(runs(&[item("one run of words", 72.0, 700.0)], &[]), [1]);
+        assert_eq!(runs(&[item("Total     12", 72.0, 700.0)], &[]), [2]);
+        assert_eq!(runs(&[item("Total ........ 12", 72.0, 700.0)], &[]), [2]);
+        let apart = [item("Total", 72.0, 700.0), item("12", 200.0, 700.0)];
+        assert_eq!(runs(&apart, &[]), [2]);
+        let touching = [item("Total", 72.0, 700.0), item("s", 98.0, 700.0)];
+        assert_eq!(runs(&touching, &[]), [1]);
+    }
+
+    #[test]
+    fn a_leader_marks_the_run_it_leads_to() {
+        let leading = item("Terraces ........", 72.0, 700.0);
+        let led_to = item("12", 160.0, 700.0);
+        let texts = [&leading, &led_to];
+        let rows = rows_of(&texts, &[]);
+        let led: Vec<bool> = rows[0].runs.iter().map(|run| run.after_leader).collect();
+        assert_eq!(led, [false, true]);
+        assert_eq!(rows[0].runs[1].digits, 2, "the leader's end holds nothing");
+    }
+
+    #[test]
+    fn a_printed_rule_parts_words_that_nearly_touch() {
+        let words = [item("left", 72.0, 700.0), item("right", 95.0, 700.0)];
+        let rule = Rule {
+            at: 93.5,
+            from: 690.0,
+            to: 720.0,
+        };
+        assert_eq!(runs(&words, &[]), [1]);
+        assert_eq!(runs(&words, &[rule]), [2]);
+    }
+
+    #[test]
+    fn list_markers_are_told_from_the_codes_a_table_starts_its_rows_with() {
+        let is_marker = |text: &str| {
+            let mut found = Vec::new();
+            pieces(&item(text, 0.0, 0.0), &mut found);
+            found[0].is_marker()
+        };
+        for marker in ["\u{2022}", "a)", "iii.", "7.9.2.", "(12)", "3."] {
+            assert!(is_marker(marker), "{marker}");
+        }
+        for code in ["21", "Total:", "a1)", "X", "0x1f"] {
+            assert!(!is_marker(code), "{code}");
+        }
+    }
+}

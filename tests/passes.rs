@@ -72,13 +72,14 @@ async fn every_further_read_is_one_a_caller_asked_for() {
         .await,
         4
     );
-    // Everything computed from the runs is free: tables, spans, the layout
-    // verdict, the furniture report.
+    // Everything computed from the runs is free: tables, the pages that
+    // hold one, spans, the layout verdict, the furniture report.
     assert_eq!(
         passes(pb::PdfOptions {
             emit_tables: true,
             emit_spans: true,
             report_furniture: true,
+            report_table_pages: true,
             ..Default::default()
         })
         .await,
