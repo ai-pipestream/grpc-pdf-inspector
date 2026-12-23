@@ -41,10 +41,13 @@ pub(super) fn sides(boxes: &[&doc::BoundingBox]) -> Option<Vec<usize>> {
         })
         .collect();
     reach.reverse();
+    // Beside an edge that is no number there is no width to go by, and the
+    // lines decide.
     let is_gutter: Vec<bool> = by_right
         .iter()
         .zip(reach.iter().skip(1))
-        .map(|(&run, reach)| reach - boxes[run].r >= MIN_GUTTER)
+        .map(|(&run, reach)| reach - boxes[run].r)
+        .map(|width| width >= MIN_GUTTER || width.is_nan())
         .collect();
     if !is_gutter.contains(&true) {
         return None;
@@ -134,73 +137,139 @@ mod tests {
         sides(&runs.iter().collect::<Vec<_>>())
     }
 
-    /// The same groups as the rule reads: every cut is tried with every run
-    /// on both sides of it, and what is right of the first that parts two
-    /// groups is cut again.
-    fn the_slow_way(runs: &[doc::BoundingBox]) -> Option<Vec<usize>> {
-        let middle = |run: &usize| f64::midpoint(runs[*run].b, runs[*run].t);
-        let alternate = |inner: &[usize], outer: &[usize]| {
-            inner.iter().any(|run| {
-                let y = middle(run);
-                outer
-                    .iter()
-                    .any(|other| middle(other) > y + LINE_SEPARATION)
-                    && outer
-                        .iter()
-                        .any(|other| middle(other) < y - LINE_SEPARATION)
-            })
-        };
-        let mut rest: Vec<usize> = (0..runs.len()).collect();
-        rest.sort_by(|left, right| runs[*left].r.total_cmp(&runs[*right].r));
-        let mut sides = vec![0; runs.len()];
-        let mut side = 0;
-        while let Some(cut) = (1..rest.len()).find(|&cut| {
-            let (left, right) = rest.split_at(cut);
-            let beyond = right
+    /// The rule as it reads, which is also how it was written before every
+    /// run was looked at once: every cut is tried with every run on both
+    /// sides of it, and what is right of the first that parts two groups is
+    /// cut again.
+    fn regions(runs: &[usize], boxes: &[doc::BoundingBox]) -> Option<Vec<Vec<usize>>> {
+        let mut by_right = runs.to_vec();
+        by_right.sort_by(|left, right| boxes[*left].r.total_cmp(&boxes[*right].r));
+        for cut in 1..by_right.len() {
+            let gutter_left = boxes[by_right[cut - 1]].r;
+            let gutter_right = by_right[cut..]
                 .iter()
-                .map(|run| runs[*run].l)
+                .map(|run| boxes[*run].l)
                 .fold(f64::MAX, f64::min);
-            beyond - runs[left[cut - 1]].r >= MIN_GUTTER
-                && (alternate(left, right) || alternate(right, left))
-        }) {
-            rest.drain(..cut);
-            side += 1;
-            for run in &rest {
+            if gutter_right - gutter_left < MIN_GUTTER {
+                continue;
+            }
+            let (left, right) = by_right.split_at(cut);
+            if !alternate(left, right, boxes) && !alternate(right, left, boxes) {
+                continue;
+            }
+            let in_order = |side: &[usize]| -> Vec<usize> {
+                runs.iter()
+                    .copied()
+                    .filter(|run| side.contains(run))
+                    .collect()
+            };
+            let mut groups = vec![in_order(left)];
+            let rest = in_order(right);
+            match regions(&rest, boxes) {
+                Some(more) => groups.extend(more),
+                None => groups.push(rest),
+            }
+            return Some(groups);
+        }
+        None
+    }
+
+    /// Whether some run of `inner` sits strictly between two runs of `outer`
+    /// on the page: below one and above another.
+    fn alternate(inner: &[usize], outer: &[usize], boxes: &[doc::BoundingBox]) -> bool {
+        let centre = |run: usize| f64::midpoint(boxes[run].b, boxes[run].t);
+        inner.iter().any(|&run| {
+            let y = centre(run);
+            outer
+                .iter()
+                .any(|&other| centre(other) > y + LINE_SEPARATION)
+                && outer
+                    .iter()
+                    .any(|&other| centre(other) < y - LINE_SEPARATION)
+        })
+    }
+
+    /// The groups of [`regions`], as the group each run is in.
+    fn the_slow_way(boxes: &[doc::BoundingBox]) -> Option<Vec<usize>> {
+        let runs: Vec<usize> = (0..boxes.len()).collect();
+        let groups = regions(&runs, boxes)?;
+        let mut sides = vec![usize::MAX; boxes.len()];
+        for (side, group) in groups.iter().enumerate() {
+            for run in group {
                 sides[*run] = side;
             }
         }
-        (side > 0).then_some(sides)
+        Some(sides)
     }
 
     #[test]
     fn every_cut_is_judged_as_it_would_be_on_its_own() {
         // Places on a coarse grid, so that edges and heights meet exactly,
-        // and gaps and lines are just wide enough and just not.
+        // and gaps and lines are just wide enough and just not. One place in
+        // forty is no number, or beyond every number.
         let mut seed = 0x2545_F491_4F6C_DD1D_u64;
         let mut below = |limit: u64| {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
-            f64::from(u32::try_from(seed % 1_000_003 % limit).expect("a small number"))
+            u32::try_from(seed % 1_000_003 % limit).expect("a small number")
         };
-        let mut groups = [0; 4];
-        for _ in 0..50_000 {
+        let mut groups = [0; 8];
+        let mut without_an_edge = 0;
+        for _ in 0..100_000 {
             let runs: Vec<doc::BoundingBox> = (0..8)
                 .map(|_| {
-                    let left = 20.0 * below(4) + 2.0 * below(3);
-                    let height = if below(40) > 0.0 {
-                        0.5 * below(8)
-                    } else {
-                        f64::NAN
-                    };
-                    run(left, left + 8.0 + 2.0 * below(5), height)
+                    let left = 20.0 * f64::from(below(4)) + 2.0 * f64::from(below(3));
+                    let right = left + 8.0 + 2.0 * f64::from(below(5));
+                    let height = 0.5 * f64::from(below(8));
+                    let [left, right, height] =
+                        [left, right, height].map(|place| match below(120) {
+                            0 => f64::NAN,
+                            1 => f64::INFINITY,
+                            2 => f64::NEG_INFINITY,
+                            _ => place,
+                        });
+                    run(left, right, height)
                 })
                 .collect();
             let found = sides_of(&runs);
             assert_eq!(found, the_slow_way(&runs), "{runs:?}");
+            if found.is_some() && runs.iter().any(|run| run.r.is_nan()) {
+                without_an_edge += 1;
+            }
             groups[found.map_or(0, |sides| sides.into_iter().max().unwrap_or(0))] += 1;
         }
         assert!(groups[..3].iter().all(|seen| *seen > 1_000), "{groups:?}");
+        assert!(without_an_edge > 1_000, "{without_an_edge}");
+    }
+
+    #[test]
+    fn beside_an_edge_that_is_no_number_the_lines_decide() {
+        let (nan, nowhere) = (f64::NAN, f64::NEG_INFINITY);
+        let between_the_lines_of_the_others = [
+            run(0.0, 10.0, 0.0),
+            run(0.0, nan, 20.0),
+            run(50.0, nan, 10.0),
+        ];
+        let on_a_line_after_them = [
+            run(0.0, 10.0, 0.0),
+            run(0.0, nan, 20.0),
+            run(50.0, nan, 40.0),
+        ];
+        // From an edge at infinity to another there is no width either.
+        let between_them_from_infinity = [
+            run(nowhere, nowhere, 0.0),
+            run(nowhere, nowhere, 20.0),
+            run(nowhere, 10.0, 10.0),
+        ];
+        for (runs, sides) in [
+            (between_the_lines_of_the_others, Some(vec![0, 0, 1])),
+            (on_a_line_after_them, None),
+            (between_them_from_infinity, Some(vec![0, 0, 1])),
+        ] {
+            assert_eq!(the_slow_way(&runs), sides, "{runs:?}");
+            assert_eq!(sides_of(&runs), sides, "{runs:?}");
+        }
     }
 
     #[test]
