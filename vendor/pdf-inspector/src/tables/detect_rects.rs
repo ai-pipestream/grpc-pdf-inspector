@@ -1338,6 +1338,22 @@ fn merge_overlapping_hints(mut hints: Vec<RectHintRegion>) -> Vec<RectHintRegion
     hints
 }
 
+/// From where to where, up the page, the rows are that these regions name,
+/// from the top down. The regions of one table's columns name the same rows,
+/// and that is one place to look for it.
+pub(crate) fn rows_of_hints(hints: &[RectHintRegion]) -> Vec<(f32, f32)> {
+    let mut places: Vec<(f32, f32)> = hints.iter().map(|hint| (hint.y_bottom, hint.y_top)).collect();
+    places.sort_by(|a, b| b.1.total_cmp(&a.1));
+    places.dedup_by(|next, place| {
+        let is_shared = next.1 > place.0;
+        if is_shared {
+            place.0 = place.0.min(next.0);
+        }
+        is_shared
+    });
+    places
+}
+
 /// Extract a hint region from a rect cluster that failed grid validation.
 ///
 /// Only produces hints from small clusters (≤ 8 rects) where a few cell-border
@@ -5140,6 +5156,30 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert!((merged[0].x_left - 20.0).abs() < 0.01);
         assert!((merged[0].x_right - 340.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn regions_that_share_rows_are_one_place_to_look() {
+        let rows_of = |rows: &[(f32, f32)]| {
+            let hints = rows.iter().enumerate().map(|(column, &(y_bottom, y_top))| RectHintRegion {
+                x_left: 50.0 + 100.0 * column as f32,
+                x_right: 90.0 + 100.0 * column as f32,
+                y_bottom,
+                y_top,
+                cluster_rects: Vec::new(),
+            });
+            rows_of_hints(&hints.collect::<Vec<_>>())
+        };
+        // Three columns of a table, and further up a region on its own.
+        let columns = [(100.0, 180.0), (90.0, 170.0), (400.0, 500.0), (100.0, 200.0)];
+        assert_eq!(rows_of(&columns), [(400.0, 500.0), (90.0, 200.0)]);
+        // The first and the last share no row, but each does with the second.
+        assert_eq!(rows_of(&[(300.0, 400.0), (190.0, 310.0), (100.0, 200.0)]), [(100.0, 400.0)]);
+        // One inside another leaves the outer one as it is.
+        assert_eq!(rows_of(&[(100.0, 400.0), (200.0, 300.0)]), [(100.0, 400.0)]);
+        // Two that only touch are two places, from the top down.
+        assert_eq!(rows_of(&[(100.0, 200.0), (200.0, 300.0)]), [(200.0, 300.0), (100.0, 200.0)]);
+        assert_eq!(rows_of(&[]), []);
     }
 
     #[test]

@@ -21,6 +21,7 @@ pub(crate) use detect_lines::{
     detect_dense_line_chart_regions, detect_vector_grid_tables_from_lines,
 };
 pub(crate) use detect_rects::cluster_rects;
+pub(crate) use detect_rects::rows_of_hints;
 pub use detect_rects::{detect_chart_regions, detect_tables_from_rects, RectHintRegion};
 pub use detect_struct::detect_tables_from_struct_tree;
 #[cfg(any(test, feature = "ocr"))]

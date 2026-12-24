@@ -1999,12 +1999,12 @@ fn convert_items_with_rects_lines_and_table_output(
                 // No rect tables but hint regions exist — run heuristic separately
                 // on items inside each hint region and on items outside all hints.
                 let padding = 15.0;
-                for hint in &hint_regions {
+                for (bottom, top) in crate::tables::rows_of_hints(&hint_regions) {
                     let (inside_items, inside_map): (Vec<TextItem>, Vec<usize>) = band_items
                         .iter()
                         .enumerate()
                         .filter(|(_, item)| {
-                            item.y >= hint.y_bottom - padding && item.y <= hint.y_top + padding
+                            item.y >= bottom - padding && item.y <= top + padding
                         })
                         .map(|(idx, item)| (item.clone(), idx))
                         .unzip();
