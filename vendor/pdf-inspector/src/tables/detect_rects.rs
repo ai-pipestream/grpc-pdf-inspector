@@ -1037,7 +1037,7 @@ pub fn detect_tables_from_rects(
         }
     }
 
-    highlight::without_false_tables(tables, hint_regions, items)
+    highlight::without_false_tables(tables, hint_regions, items, page)
 }
 
 /// Merge nearby hint regions that share a Y band.

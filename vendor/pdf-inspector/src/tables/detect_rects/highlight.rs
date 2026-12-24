@@ -38,7 +38,7 @@ pub(super) struct Row {
 pub(crate) struct PageRows<'a> {
     pub(super) items: &'a [TextItem],
     pub(super) rows: Vec<Row>,
-    /// The height of the tallest item.
+    /// The height of its tallest item.
     pub(super) tallest: f32,
 }
 
@@ -58,11 +58,12 @@ pub(super) fn without_false_tables(
     mut tables: Vec<Table>,
     mut hints: Vec<RectHintRegion>,
     items: &[TextItem],
+    page: u32,
 ) -> (Vec<Table>, Vec<RectHintRegion>) {
     if tables.is_empty() && hints.is_empty() {
         return (tables, hints);
     }
-    let page = PageRows::new(items);
+    let page = PageRows::new(items, page);
     tables.retain(|table| {
         let mut own = table.item_indices.clone();
         own.sort_unstable();
@@ -76,9 +77,11 @@ pub(super) fn without_false_tables(
 }
 
 impl<'a> PageRows<'a> {
-    pub(crate) fn new(items: &'a [TextItem]) -> Self {
-        let mut order: Vec<usize> = (0..items.len()).collect();
+    /// The rows of one page. `items` may hold those of others too.
+    pub(crate) fn new(items: &'a [TextItem], page: u32) -> Self {
+        let mut order: Vec<usize> = (0..items.len()).filter(|&at| items[at].page == page).collect();
         order.sort_by(|&a, &b| items[b].y.total_cmp(&items[a].y));
+        let tallest = order.iter().map(|&at| items[at].height).fold(0.0, f32::max);
         let mut rows: Vec<Row> = Vec::new();
         for index in order {
             let item = &items[index];
@@ -101,7 +104,6 @@ impl<'a> PageRows<'a> {
                 reach
             }));
         }
-        let tallest = items.iter().map(|item| item.height).fold(0.0, f32::max);
         Self {
             items,
             rows,
@@ -340,7 +342,7 @@ mod tests {
 
     /// Whether a table of these rows is still one on this page.
     fn stays(rows: impl IntoIterator<Item = usize>, columns: usize, items: &[TextItem]) -> bool {
-        let (tables, _) = without_false_tables(vec![table(rows, columns)], Vec::new(), items);
+        let (tables, _) = without_false_tables(vec![table(rows, columns)], Vec::new(), items, 1);
         !tables.is_empty()
     }
 
@@ -352,7 +354,7 @@ mod tests {
         assert!(!stays(0..3, 4, &items), "three rows at the start");
         assert!(!stays(0..2, 4, &items), "the header");
         assert!(!stays([5], 4, &items), "one row");
-        let (tables, hints) = without_false_tables(Vec::new(), vec![hint(4..6), hint(0..12)], &items);
+        let (tables, hints) = without_false_tables(Vec::new(), vec![hint(4..6), hint(0..12)], &items, 1);
         assert!(tables.is_empty());
         assert_eq!(hints.len(), 1, "nor is the place of two of them");
         assert_eq!(hints[0].y_top, baseline(0) + 11.0, "the whole table's is");
@@ -361,7 +363,7 @@ mod tests {
     #[test]
     fn a_table_reaches_as_far_as_its_rows_go_on() {
         let items = page(12, 4);
-        let rows = PageRows::new(&items);
+        let rows = PageRows::new(&items, 1);
         let region = |first: usize, last: usize| (70.0, baseline(last) - 3.0, 345.0, baseline(first) + 11.0);
         let (_, bottom, _, top) = region(0, 11);
         assert_eq!(rows.extent_of_table(region(0, 11)), (bottom, top), "all are boxed");
@@ -401,6 +403,22 @@ mod tests {
             }
         }
         assert!(stays(0..4, 4, &items), "another table");
+    }
+
+    #[test]
+    fn the_text_of_another_page_says_nothing() {
+        // Eight rows on this page, and more in the same columns on the next.
+        let mut items = page(8, 4);
+        items.extend(page(24, 4).into_iter().map(|item| TextItem {
+            y: item.y - 14.0 * 8.0,
+            page: 2,
+            ..item
+        }));
+        assert!(stays(0..8, 4, &items));
+        assert_eq!(PageRows::new(&items, 1).rows.len(), 8);
+        // It is no taller for a title on the next page either.
+        items.push(TextItem { height: 80.0, page: 2, ..run(72.0, 700.0, 300.0) });
+        assert_eq!(PageRows::new(&items, 1).tallest, items[0].height);
     }
 
     #[test]
@@ -447,14 +465,14 @@ mod tests {
                 ..run(132.0, baseline(row) - 2.0, 4.0)
             });
         }
-        let (_, hints) = without_false_tables(Vec::new(), vec![hint(4..6)], &items);
+        let (_, hints) = without_false_tables(Vec::new(), vec![hint(4..6)], &items, 1);
         assert!(hints.is_empty());
     }
 
     #[test]
     fn a_table_without_text_is_left_as_it_is() {
         let empty = Table::new(vec![72.0], vec![600.0], vec![vec![String::new()]], Vec::new());
-        let (tables, hints) = without_false_tables(vec![empty], vec![hint(20..22)], &page(3, 4));
+        let (tables, hints) = without_false_tables(vec![empty], vec![hint(20..22)], &page(3, 4), 1);
         assert_eq!((tables.len(), hints.len()), (1, 1));
     }
 }

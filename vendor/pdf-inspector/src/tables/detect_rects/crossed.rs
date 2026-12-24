@@ -128,7 +128,7 @@ mod tests {
             })
             .collect();
         let claimed: Vec<usize> = (0..items.len()).collect();
-        PageRows::new(&items).is_crossed(&claimed, &MIDDLES)
+        PageRows::new(&items, 1).is_crossed(&claimed, &MIDDLES)
     }
 
     #[test]
@@ -213,7 +213,7 @@ mod tests {
             .map(|item| TextItem { height: 20.0, ..item })
             .collect();
         let claimed: Vec<usize> = (0..items.len()).collect();
-        assert!(PageRows::new(&items).is_crossed(&claimed, &MIDDLES));
+        assert!(PageRows::new(&items, 1).is_crossed(&claimed, &MIDDLES));
     }
 
     #[test]
@@ -243,7 +243,7 @@ mod tests {
                 [run(80.0, y, 60.0), run(142.0, y, 350.0)]
             })
             .collect();
-        let rows = PageRows::new(&items);
+        let rows = PageRows::new(&items, 1);
         let every: Vec<usize> = (0..items.len()).collect();
         assert!(rows.is_crossed(&every, &MIDDLES));
         let table: Vec<usize> = (0..items.len()).step_by(2).collect();
@@ -258,7 +258,7 @@ mod tests {
         // A raised mark, not of the table, begins the row of its first line.
         let line = |y: f32| run(80.0, y, 420.0);
         let items = [run(510.0, 603.0, 4.0), line(600.0), line(588.0), line(576.0), line(560.0)];
-        let rows = PageRows::new(&items);
+        let rows = PageRows::new(&items, 1);
         assert!(rows.is_crossed(&[1, 2, 3], &MIDDLES));
         assert!(!rows.is_crossed(&[1, 2], &MIDDLES), "the third line is not in it");
     }

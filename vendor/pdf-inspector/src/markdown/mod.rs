@@ -976,7 +976,7 @@ fn rect_cluster_spans_band_boundary(
         return false;
     }
     let clusters = crate::tables::detect_rects::cluster_rects(&page_rects, 3.0, 6);
-    let rows = crate::tables::detect_rects::highlight::PageRows::new(items);
+    let rows = crate::tables::detect_rects::highlight::PageRows::new(items, page);
 
     bands[..bands.len() - 1].iter().any(|&(_, b)| {
         // Y-ranges of clusters that individually indicate the split cuts a
