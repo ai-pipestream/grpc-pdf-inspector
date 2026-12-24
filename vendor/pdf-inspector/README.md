@@ -309,6 +309,21 @@ reasons in `docs/capture-deferrals.md`.
   square whose rectangles are in one cluster already is passed over now. The
   clusters are the same.
 
+- **A grid that lines of text go across is no table**
+  (`src/tables/detect_rects/crossed.rs`,
+  `src/tables/detect_rects/highlight.rs`). Boxes around paragraphs, a frame
+  in a frame and the bands of colour behind a page make a grid as well, and
+  the text in it came out in pieces, or a whole page in one cell. Rectangles
+  make no table now when three lines, one under the other, go across the
+  middles of the same two columns and leave no gap between them that all three
+  have. The words of a heading over several columns are one line or two, and
+  short cells that stand as close as words leave the same gap in every row.
+- **Tables of data can be left out** (`src/markdown/mod.rs`).
+  `MarkdownOptions` has a field `data_tables`, on by default. Without it only
+  a table of contents is a table to the renderer, and text that stands in rows
+  and columns stays text. The eight places that took a table out of the text
+  are one now, `TableDetectionOutput::record`.
+
 ## How the patches are kept auditable
 
 The copy landed in its own commit, with the tree building and testing

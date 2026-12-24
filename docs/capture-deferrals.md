@@ -498,11 +498,13 @@ runs to the next (about 7,700 runs, a table that came out as one paragraph,
   the modules' own go 50,000 levels and 100,000 runs deep on a stack of 128
   KB, and hold `page_tree` against lopdf on 3,000 made-up page trees.
 
-**Rectangles for the renderer (2026-12-24).** A Document is read out of the
+**Tables where there are tables (2026-12-24).** A Document is read out of the
 markdown of its pages, and that was rendered without the rectangles the page
 draws. A table whose cells are drawn as boxes was a grid on the wire and prose
-in the Document. The renderer is given the rectangles now. It looks for tables
-in them several times a page, which three patches make right and fast enough.
+in the Document. On the other side text that only stands in rows and columns
+was cut into cells: people named side by side, prose beside its headings, a
+list with its markers. The renderer is given the rectangles now, and data is
+looked for only on the pages that look like they hold a table.
 
 - *Patch* `e0748c2`: `src/tables/detect_rects/bars.rs`. The rectangles of one
   breadth are gone through once to tell the bars of a chart from the cells of
@@ -515,20 +517,35 @@ in them several times a page, which three patches make right and fast enough.
 - *Patch* `2a1712a`: `src/tables/detect_rects.rs`. Rectangles that are in one
   cluster already are not compared again in every square of the page they
   share. The slowest of 2,600 real pages went from 267 milliseconds to 72.
+- *Patch* `bbfa3f9`: `src/tables/detect_rects/crossed.rs`. Rectangles make no
+  table when lines of text go across their columns.
+- *Patch* `01f377d`: `src/markdown/mod.rs`. A caller can leave the tables of
+  data out.
 - *Service*: `src/parse.rs` hands the rectangles over, and `src/tables.rs`
   looks for tables set by alignment beside those drawn as boxes, as the
-  renderer does, so that both have a grid.
+  renderer does, so that both have a grid. `src/table_pages.rs` asks the
+  evidence behind the `table_pages` event, once for each page, whether data is
+  looked for. A page that is too crowded to judge is searched as before. A
+  document opened with a password is rendered whole by the crate, as before.
 - *Measured*: on the 503 pages with tables of ParseBench the score of the
-  tables in the Document goes from 25.1 to 29.8 of 100. On 96 research papers
-  the text and the tables score the same. Over 2,599 files a parse takes no
-  more CPU time than before: 2 per cent less on DocLayNet, 25 per cent less on
-  ParseBench, 2 per cent more on the papers.
+  tables in the Document goes from 25.1 to 30.0 of 100. On 96 research papers
+  the content of the tables scores 0.472 instead of 0.467, and 6,173 words of
+  the text lie inside a table of the Document instead of 7,191. Of 4,999
+  labelled pages of DocLayNet, 1,569 look like they hold a table. There 747 of
+  the labelled tables are found instead of 646, of 1,697 found instead of
+  1,564. On the other 3,430 no table is found any more; of the 423 before, 26
+  were one. Over 2,599 files a parse takes 4 per cent less CPU time than
+  before: 1 per cent less on DocLayNet, 21 per cent less on ParseBench, 2 per
+  cent more on the papers.
 - *Not solved*: a table can be in a Document twice, as a grid and as lines of
-  another table, 14 times in the 633 tables of ParseBench. It could before, 12
-  times in 485.
+  another table, 10 times in the 605 tables of ParseBench. It could before, 12
+  times in 485. Seven of its 503 pages are taken for pages without a table, and
+  their tables are text now.
 - *Tests*: `tests/tables.rs`, a table drawn as boxes, one set by alignment
-  under it, and one with shaded rows; the crate's `bars` and `highlight`
-  modules, and its clusters against comparing every pair.
+  under it, and one with shaded rows; `tests/table_pages.rs`, people side by
+  side, and a table on a page too crowded to judge; the crate's `bars`,
+  `highlight` and `crossed` modules, its clusters against comparing every
+  pair, and its renderer without tables of data.
 
 ### What the patches did not change
 
