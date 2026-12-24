@@ -68,6 +68,8 @@ pub fn page_tables(
     for table in &mut detected {
         trim_rows_outside_the_rules(table, &laid_out, lines, page_no);
     }
+    // A heading that lost all of its rows is no table.
+    detected.retain(|table| !table.item_indices.is_empty());
     let tables: Vec<pb::TableRegion> = detected
         .iter()
         .map(|table| region(table, &laid_out, turned))
@@ -743,6 +745,31 @@ mod tests {
             y2: y,
             page: 1,
         }
+    }
+
+    #[test]
+    fn a_heading_that_lost_all_of_its_rows_is_no_table() {
+        // The marks under a chart stand in columns over two notes, and the
+        // line between its halves ends beside them.
+        let set = |text: &str, x: f32, y: f32, width: f32, font_size: f32| TextItem {
+            width,
+            font_size,
+            ..placed(text, x, y)
+        };
+        let body = "Most of the text of this page is larger than that. ".repeat(3);
+        let mut items = vec![
+            set("Base: all who answered", 71.0, 436.0, 159.0, 7.0),
+            set("Group one: 302, 300, 300", 71.0, 420.0, 277.0, 7.0),
+            set(&body, 71.0, 380.0, 420.0, 11.0),
+        ];
+        for x in [273.0, 320.0, 368.0] {
+            items.push(set("PIMS", x + 6.0, 469.5, 24.0, 8.65));
+            items.push(set("12-15 FU", x, 459.0, 34.0, 8.65));
+        }
+        let found = |lines: &[PdfLine]| page_tables(1, &items, &[], lines, false, false, true);
+        let rows = |tables: pb::PageTables| tables.tables[0].rows.len();
+        assert_eq!(found(&[]).map(rows), Some(3), "the text alone");
+        assert_eq!(found(&[vertical(246.0, 454.0, 715.0)]), None);
     }
 
     #[test]
