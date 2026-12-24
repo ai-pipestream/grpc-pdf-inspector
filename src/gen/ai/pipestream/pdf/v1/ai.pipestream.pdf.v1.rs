@@ -84,6 +84,10 @@ pub struct PdfOptions {
     /// Also stream the tables the detector found on each page, as one
     /// `tables` event per page carrying a page with any. Default false.
     ///
+    /// Data is looked for only on a page that looks like it holds a table or
+    /// that could not be judged (`TablePages`), a table of contents on every
+    /// page.
+    ///
     /// The detector works from the same positioned runs the markdown is
     /// rendered from and reports the column and row boundaries in page
     /// points, which is the richest geometry available anywhere on this wire.
@@ -355,7 +359,9 @@ pub struct LayoutComplexity {
     /// True when any page has tables or multi-column text.
     #[prost(bool, tag="1")]
     pub is_complex: bool,
-    /// 1-indexed pages where table borders were detected.
+    /// 1-indexed pages where a table of data was detected. FULL mode without a
+    /// password looks for one only on the pages of `TablePages`, so it can list
+    /// fewer than ANALYZE mode, which looks on every page.
     #[prost(uint32, repeated, tag="2")]
     pub pages_with_tables: ::prost::alloc::vec::Vec<u32>,
     /// 1-indexed pages where multi-column text was detected.
@@ -1869,6 +1875,9 @@ pub mod parse_pdf_response {
 /// finds nothing, and now and then a page that has none. It is judged from
 /// where the extraction found the text and the rules, at a fraction of a
 /// millisecond a page.
+///
+/// The detectors here look for data on the pages in the two lists and on no
+/// other, whether or not this event was asked for.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct TablePages {
     /// The pages, 1-indexed, in requested page order. Empty when no page looks

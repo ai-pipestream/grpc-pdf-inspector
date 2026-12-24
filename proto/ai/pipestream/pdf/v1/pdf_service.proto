@@ -176,6 +176,9 @@ message ParsePdfResponse {
 // finds nothing, and now and then a page that has none. It is judged from
 // where the extraction found the text and the rules, at a fraction of a
 // millisecond a page.
+//
+// The detectors here look for data on the pages in the two lists and on no
+// other, whether or not this event was asked for.
 message TablePages {
   // The pages, 1-indexed, in requested page order. Empty when no page looks
   // like it holds one; a stream without this event is one where nobody

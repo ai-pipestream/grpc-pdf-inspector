@@ -139,7 +139,10 @@ per-page OCR verdicts and the garble score.
   contents. Three detectors run in the order the library runs them: the
   rules a table drew are asked first, then its line segments, and only a
   table with no rules at all falls through to inferring columns from
-  alignment.
+  alignment. Data is looked for only on a page that looks like it holds a
+  table, as `table_pages` would name it, or that nobody could judge: text
+  stands in rows and columns on many pages that hold none. A table on a page
+  that was misjudged stays text, on this event and in the Document.
 - **`table_pages`** — the pages that look like they hold a table, for a
   caller that reads tables with something heavier than the detectors here
   and wants to send it only the pages worth it. It is an earlier and an

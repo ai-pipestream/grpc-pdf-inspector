@@ -42,6 +42,7 @@ pub mod spans;
 pub mod structure;
 pub mod table_evidence;
 pub mod table_grid;
+pub mod table_pages;
 pub mod tables;
 mod wire;
 

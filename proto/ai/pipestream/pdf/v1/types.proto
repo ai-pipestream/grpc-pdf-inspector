@@ -119,6 +119,10 @@ message PdfOptions {
   // Also stream the tables the detector found on each page, as one
   // `tables` event per page carrying a page with any. Default false.
   //
+  // Data is looked for only on a page that looks like it holds a table or
+  // that could not be judged (`TablePages`), a table of contents on every
+  // page.
+  //
   // The detector works from the same positioned runs the markdown is
   // rendered from and reports the column and row boundaries in page
   // points, which is the richest geometry available anywhere on this wire.
@@ -526,7 +530,9 @@ message LayoutComplexity {
   // True when any page has tables or multi-column text.
   bool is_complex = 1;
 
-  // 1-indexed pages where table borders were detected.
+  // 1-indexed pages where a table of data was detected. FULL mode without a
+  // password looks for one only on the pages of `TablePages`, so it can list
+  // fewer than ANALYZE mode, which looks on every page.
   repeated uint32 pages_with_tables = 2;
 
   // 1-indexed pages where multi-column text was detected.

@@ -20,6 +20,10 @@
 //! is the cascade the library runs internally for its own layout verdict,
 //! and running it here is what makes a ruled table detect at least as well
 //! as a borderless one instead of worse.
+//!
+//! On a page that does not look like it holds a table
+//! ([`crate::table_pages`]) only a table of contents is one: the detectors
+//! find a grid in much text that is none.
 
 use std::collections::HashSet;
 
@@ -35,6 +39,8 @@ use crate::proto::v1 as pb;
 ///
 /// `items` are the page's runs; `rects` and `lines` may be the whole
 /// document's, because every detector filters them to `page_no` itself.
+/// Without `data` only a table of contents counts as one
+/// ([`crate::table_pages`]).
 #[must_use]
 pub fn page_tables(
     page_no: u32,
@@ -42,6 +48,7 @@ pub fn page_tables(
     rects: &[PdfRect],
     lines: &[PdfLine],
     turned: bool,
+    data: bool,
 ) -> Option<pb::PageTables> {
     // The rectangle detector strips image placeholders before it clusters,
     // because an image's left edge is not a column edge, and the indices it
@@ -54,7 +61,7 @@ pub fn page_tables(
         .filter(|item| !matches!(item.item_type, ItemType::Image))
         .cloned()
         .collect();
-    let mut detected = detect(page_no, &laid_out, rects, lines);
+    let mut detected = detect(page_no, &laid_out, rects, lines, data);
     for table in &mut detected {
         trim_rows_outside_the_rules(table, &laid_out, lines, page_no);
     }
@@ -77,8 +84,15 @@ pub fn page_tables(
 /// Boxes end the search for ruled tables only: the text they leave over is
 /// searched for tables set by alignment, as the renderer searches it, so that
 /// each table it prints next to a boxed one has a grid here.
-fn detect(page_no: u32, items: &[TextItem], rects: &[PdfRect], lines: &[PdfLine]) -> Vec<Table> {
-    let has_data = |tables: &[Table]| tables.iter().any(|table| table.kind == TableKind::Data);
+fn detect(
+    page_no: u32,
+    items: &[TextItem],
+    rects: &[PdfRect],
+    lines: &[PdfLine],
+    data: bool,
+) -> Vec<Table> {
+    let has_data =
+        |tables: &[Table]| data && tables.iter().any(|table| table.kind == TableKind::Data);
 
     let (mut from_rects, _hints) = detect_tables_from_rects(items, rects, page_no);
     if has_data(&from_rects) {
@@ -94,9 +108,13 @@ fn detect(page_no: u32, items: &[TextItem], rects: &[PdfRect], lines: &[PdfLine]
     if has_data(&heuristic) {
         return heuristic;
     }
-    // No detector found data. Whichever of them found a table of contents
-    // found the only table on the page.
-    [from_rects, from_lines, heuristic]
+    // No detector found data, or none is wanted. Whichever of them found a
+    // table of contents found the only table on the page.
+    let mut found = [from_rects, from_lines, heuristic];
+    for tables in &mut found {
+        tables.retain(|table| table.kind == TableKind::Toc);
+    }
+    found
         .into_iter()
         .find(|tables| !tables.is_empty())
         .unwrap_or_default()
@@ -400,6 +418,44 @@ mod tests {
         assert!(region(&table, &[], false).bbox.is_none());
     }
 
+    #[test]
+    fn a_page_without_data_can_have_a_table_of_contents() {
+        let kinds = |rows: &[[&str; 2]], data| {
+            let mut items = Vec::new();
+            for (y, [left, right]) in (0u8..).zip(rows) {
+                let y = 700.0 - 20.0 * f32::from(y);
+                items.push(placed(left, 72.0, y));
+                items.push(placed(right, 500.0, y));
+            }
+            let found = page_tables(1, &items, &[], &[], false, data)?;
+            Some(
+                found
+                    .tables
+                    .iter()
+                    .map(pb::TableRegion::kind)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let contents = [
+            ["Introduction", "1"],
+            ["Tools for the round", "4"],
+            ["The three observers", "9"],
+            ["What the round found", "15"],
+            ["Where the notes are kept", "22"],
+        ];
+        let observers = [
+            ["Observer", "Round"],
+            ["Peregrine Falcon", "April"],
+            ["Grey Heron", "May"],
+            ["Little Owl", "June"],
+        ];
+        for data in [true, false] {
+            assert_eq!(kinds(&contents, data), Some(vec![pb::TableKind::Contents]));
+        }
+        assert_eq!(kinds(&observers, true), Some(vec![pb::TableKind::Data]));
+        assert_eq!(kinds(&observers, false), None);
+    }
+
     /// A vertical rule at `x` from `bottom` up to `top`.
     fn vertical(x: f32, bottom: f32, top: f32) -> PdfLine {
         PdfLine {
@@ -565,7 +621,8 @@ mod tests {
             horizontal(170.0, 30.0, 630.0),
             vertical(330.0, 168.0, 362.0),
         ];
-        let tables = page_tables(1, &items, &[], &lines, false).expect("the grid is detected");
+        let tables =
+            page_tables(1, &items, &[], &lines, false, true).expect("the grid is detected");
         let rows: Vec<&[String]> = tables.tables[0]
             .rows
             .iter()
