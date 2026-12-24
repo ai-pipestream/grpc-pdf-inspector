@@ -334,19 +334,15 @@ pub(crate) fn find_column_index(columns: &[f32], x: f32) -> Option<usize> {
         .map(|(idx, _)| idx)
 }
 
-/// Find which row index a Y position belongs to
+/// Find which row index a Y position belongs to. The rows go from the top down.
 pub(crate) fn find_row_index(rows: &[f32], y: f32) -> Option<usize> {
     let threshold = 15.0;
-    rows.iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| {
-            (y - *a)
-                .abs()
-                .partial_cmp(&(y - *b).abs())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .filter(|(_, row_y)| (y - *row_y).abs() < threshold)
-        .map(|(idx, _)| idx)
+    let off = |row: &usize| (y - rows[*row]).abs();
+    // The nearest is the last one above or the first one below.
+    let below = rows.partition_point(|&row| row >= y);
+    (below.saturating_sub(1)..rows.len().min(below + 1))
+        .min_by(|a, b| off(a).total_cmp(&off(b)))
+        .filter(|row| off(row) < threshold)
 }
 
 /// Join cell items with subscript/superscript-aware spacing
@@ -596,6 +592,19 @@ mod tests {
         let rows = vec![500.0];
         assert_eq!(find_row_index(&rows, 500.0), Some(0));
         assert_eq!(find_row_index(&rows, 510.0), Some(0));
+    }
+
+    #[test]
+    fn the_nearest_row_is_found_as_if_each_were_looked_at() {
+        let rows = [700.0, 690.0, 680.5, 640.0, 636.0, 600.0];
+        for y in (0..=300).map(|step| 720.0 - 0.5 * step as f32) {
+            let off = |row: &usize| (rows[*row] - y).abs();
+            let near = (0..rows.len()).filter(|row| off(row) < 15.0);
+            let nearest = near.min_by(|a, b| off(a).total_cmp(&off(b)));
+            assert_eq!(find_row_index(&rows, y), nearest, "{y}");
+        }
+        assert_eq!(find_row_index(&[], 700.0), None);
+        assert_eq!(find_row_index(&rows, f32::NAN), None);
     }
 
     // --- find_column_boundaries ---
