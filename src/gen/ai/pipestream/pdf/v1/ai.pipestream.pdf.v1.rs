@@ -187,11 +187,11 @@ pub struct TableCells {
     #[prost(string, repeated, tag="1")]
     pub cells: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     /// The box of each cell in `cells`, in the same order, on the page as
-    /// displayed. Each is cut from the grid in the frame the detector read
-    /// it in (this column's start to the next, this row's bottom to the
-    /// previous row's, the outermost from the extent) and then placed with
-    /// the page, so a turned or mirrored page keeps every cell with its
-    /// text. Empty when the table has no extent.
+    /// displayed. In a table drawn with rules or boxes it is the room between
+    /// the lines around the cell. In any other it is cut from the grid: this
+    /// column's start to the next, this row's bottom to the previous row's, the
+    /// outermost from the extent. A turned or mirrored page keeps every cell
+    /// with its text. Empty when the table has no extent.
     #[prost(message, repeated, tag="2")]
     pub boxes: ::prost::alloc::vec::Vec<Rect>,
 }
@@ -199,25 +199,25 @@ pub struct TableCells {
 /// lines fall on the page.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct TableRegion {
-    /// The table's extent, measured from the runs it claims. This is what
-    /// closes the last column and the last row, whose far edges the
-    /// boundaries below do not name.
+    /// The table's extent, measured from the runs it claims. In a table that
+    /// is not drawn it closes the last column and the first row, whose far
+    /// edges the boundaries below do not name.
     #[prost(message, optional, tag="1")]
     pub bbox: ::core::option::Option<Rect>,
     /// Where the columns divide, as x positions in page points, ascending.
     ///
-    /// These are the detector's own numbers and which detector found the
-    /// table decides what they are: a table drawn with rules reports the
-    /// ruled edges, so a two-column grid has three of them, while a table
-    /// found from alignment alone reports where each column's text starts and
-    /// has one per column. `bbox` closes the extent either way, which is what
-    /// makes the last column's far edge knowable in both cases.
+    /// Which detector found the table decides what they are: a table drawn
+    /// with rules or boxes reports the lines between and around its columns,
+    /// so a two-column grid has three of them, while a table found from
+    /// alignment alone reports where each column's text starts and has one per
+    /// column. `bbox` closes the last column then. The `boxes` of the cells
+    /// say where they are in both cases.
     #[prost(double, repeated, tag="2")]
     pub column_boundaries: ::prost::alloc::vec::Vec<f64>,
-    /// Where each row sits, as a y position in page points, descending —
-    /// page space grows upwards and a table is read downwards. One per row: a
-    /// row's band runs from its own value up to the previous row's, and the
-    /// first row's top edge is `bbox`'s.
+    /// Where each row ends, as a y position in page points, descending: page
+    /// space grows upwards and a table is read downwards. One per row: a row's
+    /// band runs from its own value up to the previous row's, and the first
+    /// row's top edge is that of its `boxes`.
     #[prost(double, repeated, tag="3")]
     pub row_boundaries: ::prost::alloc::vec::Vec<f64>,
     /// The cells, row by row, top to bottom.

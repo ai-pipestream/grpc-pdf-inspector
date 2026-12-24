@@ -211,7 +211,12 @@ fn trim_rows_outside_the_rules(
     {
         table.rows.remove(0);
         table.cells.remove(0);
-        let floor = table.rows[0] + RULE_TOLERANCE;
+        let mut floor = table.rows[0];
+        if let Some(edges) = &mut table.edges {
+            edges.y.remove(0);
+            floor = edges.y[0];
+        }
+        let floor = floor + RULE_TOLERANCE;
         table
             .item_indices
             .retain(|index| items.get(*index).is_none_or(|item| item.y <= floor));
@@ -222,12 +227,17 @@ fn trim_rows_outside_the_rules(
     {
         table.rows.pop();
         table.cells.pop();
+        let mut ceiling = table.rows[table.rows.len() - 1];
+        if let Some(edges) = &mut table.edges {
+            edges.y.pop();
+            ceiling = edges.y[edges.y.len() - 1];
+        }
         // The ceiling below which a run is outside the grid is the new
         // trailing row's own boundary, not the one just discarded — using
         // the discarded row's y left runs sitting exactly on it (the usual
         // case: detectors report a row at its own text baseline) inside
         // the tolerance band and off the page they were sent back to.
-        let ceiling = table.rows[table.rows.len() - 1] - RULE_TOLERANCE;
+        let ceiling = ceiling - RULE_TOLERANCE;
         table
             .item_indices
             .retain(|index| items.get(*index).is_none_or(|item| item.y >= ceiling));
@@ -245,19 +255,27 @@ pub fn has_data_table(tables: &pb::PageTables) -> bool {
 }
 
 /// One detected table as the wire message, in the frame the detector read
-/// it in; the cells' boxes are cut and placed with the page
+/// it in. Its cells have boxes where the page draws the lines between them;
+/// the others' are cut, and all of them placed, with the page
 /// (`crate::frame::PageFrame::place_tables`).
 fn region(table: &Table, items: &[TextItem], turned: bool) -> pb::TableRegion {
+    // Without lines on the page, what the lists hold is the detector's to
+    // say, and the lists alone say where the cells are.
+    let (columns, rows) = match &table.edges {
+        Some(edges) => (&edges.x[..], edges.y.get(1..).unwrap_or_default()),
+        None => (&table.columns[..], &table.rows[..]),
+    };
     pb::TableRegion {
         bbox: bbox(table, items, turned),
-        column_boundaries: table.columns.iter().map(|x| f64::from(*x)).collect(),
-        row_boundaries: table.rows.iter().map(|y| f64::from(*y)).collect(),
+        column_boundaries: columns.iter().map(|x| f64::from(*x)).collect(),
+        row_boundaries: rows.iter().map(|y| f64::from(*y)).collect(),
         rows: table
             .cells
             .iter()
-            .map(|row| pb::TableCells {
-                cells: row.clone(),
-                boxes: Vec::new(),
+            .enumerate()
+            .map(|(row, cells)| pb::TableCells {
+                cells: cells.clone(),
+                boxes: between_lines(table, row),
             })
             .collect(),
         kind: match table.kind {
@@ -266,6 +284,27 @@ fn region(table: &Table, items: &[TextItem], turned: bool) -> pb::TableRegion {
         }
         .into(),
     }
+}
+
+/// The boxes of a row's cells between the lines the page draws around them.
+fn between_lines(table: &Table, row: usize) -> Vec<pb::Rect> {
+    let Some(edges) = &table.edges else {
+        return Vec::new();
+    };
+    let Some(&[top, bottom]) = edges.y.get(row..row + 2) else {
+        return Vec::new();
+    };
+    edges
+        .x
+        .windows(2)
+        .take(table.cells[row].len())
+        .map(|sides| pb::Rect {
+            x: f64::from(sides[0]),
+            y: f64::from(bottom),
+            width: f64::from(sides[1]) - f64::from(sides[0]),
+            height: f64::from(top) - f64::from(bottom),
+        })
+        .collect()
 }
 
 /// The table's extent, measured from the runs it claims.
@@ -335,6 +374,7 @@ pub fn body_font_size(items: &[TextItem]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pdf_inspector::tables::TableEdges;
     use pdf_inspector::types::ItemType;
 
     fn item(text: &str, font_size: f32) -> TextItem {
@@ -591,6 +631,86 @@ mod tests {
         assert!(bbox.y > 430.0, "the extent stops at the grid: {bbox:?}");
     }
 
+    /// A grid of two columns that the page draws, its rows between the lines
+    /// `y`, with the runs it claims. The detector gives the middle of a row.
+    fn drawn(y: &[f32], cells: &[[&str; 2]], items: &[TextItem]) -> Table {
+        let middles = y.windows(2).map(|pair| (pair[0] + pair[1]) / 2.0);
+        let cells = cells.iter().map(|row| row.map(str::to_owned).to_vec());
+        Table {
+            edges: Some(TableEdges {
+                x: vec![80.0, 300.0, 520.0],
+                y: y.to_vec(),
+            }),
+            ..Table::new(
+                vec![190.0, 410.0],
+                middles.collect(),
+                cells.collect(),
+                (0..items.len()).collect(),
+            )
+        }
+    }
+
+    #[test]
+    fn a_drawn_grid_has_the_cells_the_page_draws() {
+        let items = [placed("a", 90.0, 640.0), placed("d", 310.0, 610.0)];
+        let table = drawn(&[660.0, 630.0, 540.0], &[["a", ""], ["", "d"]], &items);
+        let region = region(&table, &items, false);
+        let boxes: Vec<[f64; 4]> = region
+            .rows
+            .iter()
+            .flat_map(|row| &row.boxes)
+            .map(|cell| [cell.x, cell.y, cell.width, cell.height])
+            .collect();
+        assert_eq!(
+            boxes,
+            [
+                [80.0, 630.0, 220.0, 30.0],
+                [300.0, 630.0, 220.0, 30.0],
+                [80.0, 540.0, 220.0, 90.0],
+                [300.0, 540.0, 220.0, 90.0],
+            ],
+            "an empty cell has its box as well"
+        );
+        assert_eq!(region.column_boundaries, [80.0, 300.0, 520.0]);
+        assert_eq!(region.row_boundaries, [630.0, 540.0]);
+        let bbox = region.bbox.expect("an extent");
+        assert_eq!([bbox.y, bbox.height], [610.0, 40.0], "that of the text");
+    }
+
+    #[test]
+    fn a_trimmed_grid_keeps_the_lines_and_the_runs_of_its_rows() {
+        // The rows are higher than their text: it stands at the top of one
+        // and at the bottom of the other, away from the middle of both.
+        let grid = [
+            placed("Field", 90.0, 607.0),
+            placed("Value", 310.0, 607.0),
+            placed("Request number", 90.0, 445.0),
+            placed("EQ-2024-0117", 310.0, 445.0),
+        ];
+        let cells = [["Field", "Value"], ["Request number", "EQ-2024-0117"]];
+        let ruled = [
+            vertical(80.0, 440.0, 620.0),
+            vertical(300.0, 440.0, 620.0),
+            vertical(520.0, 440.0, 620.0),
+        ];
+        let cells_left = cells.map(|row| row.map(str::to_owned).to_vec());
+        let trimmed = |y: &[f32], cells: &[[&str; 2]], stray: TextItem| {
+            let items: Vec<TextItem> = grid.iter().cloned().chain([stray]).collect();
+            let mut table = drawn(y, cells, &items);
+            trim_rows_outside_the_rules(&mut table, &items, &ruled, 1);
+            assert_eq!(table.item_indices, [0, 1, 2, 3], "the text of the grid");
+            assert_eq!(table.cells, cells_left);
+            assert_eq!(table.rows, [590.0, 500.0]);
+            assert_eq!(table.edges.expect("its lines").y, [620.0, 560.0, 440.0]);
+        };
+        let above = [["Complete every field.", ""], cells[0], cells[1]];
+        let stray = placed("Complete every field.", 90.0, 652.0);
+        trimmed(&[680.0, 620.0, 560.0, 440.0], &above, stray);
+        let below = [cells[0], cells[1], ["Signature: ____", ""]];
+        let stray = placed("Signature: ____", 90.0, 400.0);
+        trimmed(&[620.0, 560.0, 440.0, 380.0], &below, stray);
+    }
+
     /// A horizontal rule at `y` from `left` to `right`.
     fn horizontal(y: f32, left: f32, right: f32) -> PdfLine {
         PdfLine {
@@ -630,5 +750,18 @@ mod tests {
             .collect();
         assert_eq!(rows.len(), 3, "{rows:?}");
         assert_eq!(rows[0], ["", "Value"], "the header is the first row");
+        let boxes = |row: usize| -> Vec<[f64; 4]> {
+            let boxes = tables.tables[0].rows[row].boxes.iter();
+            boxes.map(|b| [b.x, b.y, b.width, b.height]).collect()
+        };
+        assert_eq!(
+            boxes(0),
+            [[30.0, 360.0, 300.0, 25.0], [330.0, 360.0, 300.0, 25.0]],
+            "no rule above it: it is as high as its text"
+        );
+        assert_eq!(
+            boxes(1),
+            [[30.0, 275.0, 300.0, 85.0], [330.0, 275.0, 300.0, 85.0]]
+        );
     }
 }
