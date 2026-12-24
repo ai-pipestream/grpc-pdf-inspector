@@ -329,9 +329,11 @@ reasons in `docs/capture-deferrals.md`.
 - **Rectangles can be kept to the tables** (`src/markdown/mod.rs`). They do
   more in the renderer than draw tables: six of them anywhere on a page are a
   sign that text in columns is no table, a cluster of them can pass for a
-  chart, whose text is kept out of tables, and sixty can cut the page in two.
-  `MarkdownOptions` has a field `rects_only_for_tables`, off by default. With
-  it they are looked at for the tables they draw and for nothing else.
+  chart, whose text is kept out of tables, sixty can cut the page in two, and
+  the bars of a chart can pass for the days of a calendar, one column for each
+  edge. `MarkdownOptions` has a field `rects_only_for_tables`, off by default.
+  With it they are looked at for the tables they draw, and to keep a page from
+  being cut in two through a table that they draw a part of.
 - **A table says where its lines are** (`src/tables/table.rs`,
   `src/tables/detect_rects/cell_lines.rs`, `src/tables/detect_rects.rs`,
   `src/tables/detect_lines.rs`). `Table.columns` and `Table.rows` are the

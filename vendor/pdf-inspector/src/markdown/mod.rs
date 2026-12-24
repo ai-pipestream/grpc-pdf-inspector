@@ -1303,9 +1303,9 @@ pub struct MarkdownOptions {
     /// Find tables of data. Without it text that stands in columns stays
     /// text, and only a table of contents is found.
     pub data_tables: bool,
-    /// Look at the rectangles for the tables they draw and for nothing else:
-    /// not for charts, not for the columns of the page, and not as a sign
-    /// that a table without rules is none.
+    /// Look at the rectangles for the tables they draw, and not to cut a page
+    /// in two through one of those: not for charts, not for calendars, and not
+    /// as a sign that a table without rules is none.
     pub rects_only_for_tables: bool,
     /// Keep the page's own `*`, `#`, backtick and `<` characters apart from
     /// the markup the renderer writes. Set only by
@@ -1906,9 +1906,9 @@ fn convert_items_with_rects_lines_and_table_output(
                 }
             }
 
-            // 3a. Try rect-guided table construction on hint regions before
-            //     creating the heuristic closure (avoids borrow conflicts).
-            if rect_claimed.is_empty() && !hint_regions.is_empty() {
+            // 3a. Try rect-guided table construction on hint regions, as for a
+            //     calendar. The bars of a chart have as many edges.
+            if rect_claimed.is_empty() && !options.rects_only_for_tables {
                 let padding = 15.0;
                 for hint in &hint_regions {
                     if hint.cluster_rects.is_empty() {

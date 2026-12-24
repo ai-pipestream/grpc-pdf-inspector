@@ -164,7 +164,8 @@ fn has_bar_family(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::ItemType;
+    use crate::types::{ItemType, PdfRect};
+    use crate::{to_markdown_from_items_with_rects, MarkdownOptions};
 
     type Rect = (f32, f32, f32, f32);
 
@@ -323,6 +324,27 @@ mod tests {
             assert_eq!(has_chart_bar_signature(&items, &rects, 1), expected, "{rects:?}");
         }
         assert!((2_000..18_000).contains(&charts), "{charts} are charts");
+    }
+
+    #[test]
+    fn the_days_of_two_months_are_columns_unless_boxes_are_only_for_tables() {
+        // Each day in a box of its own, with its letter above.
+        let days = || (0..2u8).flat_map(|month| (1..=31u8).map(move |day| (month, day)));
+        let place = |(month, day)| (90.0 + 12.0 * f32::from(day), 684.0 - 80.0 * f32::from(month));
+        let items = days().flat_map(|at| {
+            let ((x, y), day) = (place(at), at.1);
+            let letter = ["S", "M", "T", "W", "T", "F", "S"][usize::from(day % 7)];
+            [make_item(x, y + 20.0, letter), make_item(x, y, &day.to_string())]
+        });
+        let boxes: Vec<PdfRect> = days()
+            .map(place)
+            .map(|(x, y)| PdfRect { x: x - 2.0, y: y - 3.0, width: 11.0, height: 12.0, page: 1 })
+            .collect();
+        for rects_only_for_tables in [false, true] {
+            let options = MarkdownOptions { rects_only_for_tables, ..Default::default() };
+            let text = to_markdown_from_items_with_rects(items.clone().collect(), options, &boxes);
+            assert_eq!(text.contains("|1|2|3|4|5|6|7|"), !rects_only_for_tables, "{text}");
+        }
     }
 
     #[test]
