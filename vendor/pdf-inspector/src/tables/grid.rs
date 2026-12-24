@@ -338,11 +338,13 @@ pub(crate) fn find_column_index(columns: &[f32], x: f32) -> Option<usize> {
 pub(crate) fn find_row_index(rows: &[f32], y: f32) -> Option<usize> {
     let threshold = 15.0;
     let off = |row: &usize| (y - rows[*row]).abs();
-    // The nearest is the last one above or the first one below.
+    // The nearest is the last one above or the first one below, and the first
+    // of those that are at the same place.
     let below = rows.partition_point(|&row| row >= y);
-    (below.saturating_sub(1)..rows.len().min(below + 1))
+    let nearest = (below.saturating_sub(1)..rows.len().min(below + 1))
         .min_by(|a, b| off(a).total_cmp(&off(b)))
-        .filter(|row| off(row) < threshold)
+        .filter(|row| off(row) < threshold)?;
+    Some(rows.partition_point(|&row| row > rows[nearest]))
 }
 
 /// Join cell items with subscript/superscript-aware spacing
@@ -504,6 +506,7 @@ mod tests {
     use super::*;
     use crate::tables::TableKind;
     use crate::types::ItemType;
+    use std::cmp::Ordering;
 
     fn make_item(text: &str, x: f32, y: f32, font_size: f32) -> TextItem {
         TextItem { hull: None,
@@ -596,15 +599,27 @@ mod tests {
 
     #[test]
     fn the_nearest_row_is_found_as_if_each_were_looked_at() {
-        let rows = [700.0, 690.0, 680.5, 640.0, 636.0, 600.0];
-        for y in (0..=300).map(|step| 720.0 - 0.5 * step as f32) {
+        let looked_at = |rows: &[f32], y: f32| {
             let off = |row: &usize| (rows[*row] - y).abs();
-            let near = (0..rows.len()).filter(|row| off(row) < 15.0);
-            let nearest = near.min_by(|a, b| off(a).total_cmp(&off(b)));
-            assert_eq!(find_row_index(&rows, y), nearest, "{y}");
+            let nearer = |a: &usize, b: &usize| off(a).partial_cmp(&off(b)).unwrap_or(Ordering::Equal);
+            (0..rows.len()).min_by(nearer).filter(|row| off(row) < 15.0)
+        };
+        let same = |rows: &[f32]| {
+            let steps = (0..=300).map(|step| 720.0 - 0.5 * step as f32);
+            for y in steps.chain([f32::INFINITY, f32::NEG_INFINITY, f32::NAN]) {
+                assert_eq!(find_row_index(rows, y), looked_at(rows, y), "{y} in {rows:?}");
+            }
+        };
+        same(&[]);
+        same(&[700.0, 690.0, 680.5, 640.0, 636.0, 600.0]);
+        same(&[700.0, 700.0, 690.0, 690.0, 690.0, 640.0, 640.0]);
+        // As the rows of a page are found, whatever stands on it.
+        let odd = [f32::NAN, -f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, 1e9, 700.0];
+        for odd in (0..1 << odd.len()).map(|which| odd.iter().enumerate().filter(move |(at, _)| which >> at & 1 == 1)) {
+            let places = odd.map(|(_, y)| *y).chain([700.0, 688.0, 688.5, 640.0]);
+            let items: Vec<TextItem> = places.map(|y| make_item("x", 72.0, y, 10.0)).collect();
+            same(&find_row_boundaries(&items.iter().enumerate().collect::<Vec<_>>()));
         }
-        assert_eq!(find_row_index(&[], 700.0), None);
-        assert_eq!(find_row_index(&rows, f32::NAN), None);
     }
 
     // --- find_column_boundaries ---
