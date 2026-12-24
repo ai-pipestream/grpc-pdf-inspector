@@ -300,7 +300,8 @@ reasons in `docs/capture-deferrals.md`.
   make no table now, and are no hint where to look for one, when the text goes
   on outside of them in the same columns: at least three of them, for at
   least three rows and half as many as the rectangles have. A page is not cut
-  into two halves through such a table either.
+  into two halves through such a table either. The renderer hands over the text
+  of all pages at once, and only the rows of the table's own page count.
 - **Rectangles of one cluster are not compared again**
   (`src/tables/detect_rects.rs`). Clusters are found by comparing the
   rectangles that share a square of the page, pair by pair, so a stack of
@@ -318,11 +319,40 @@ reasons in `docs/capture-deferrals.md`.
   middles of the same two columns and leave no gap between them that all three
   have. The words of a heading over several columns are one line or two, and
   short cells that stand as close as words leave the same gap in every row.
+  A cell of three lines over several columns looks the same as a paragraph, so
+  its table is left out as well.
 - **Tables of data can be left out** (`src/markdown/mod.rs`).
   `MarkdownOptions` has a field `data_tables`, on by default. Without it only
   a table of contents is a table to the renderer, and text that stands in rows
   and columns stays text. The eight places that took a table out of the text
   are one now, `TableDetectionOutput::record`.
+- **Rectangles can be kept to the tables** (`src/markdown/mod.rs`). They do
+  more in the renderer than draw tables: six of them anywhere on a page are a
+  sign that text in columns is no table, a cluster of them can pass for a
+  chart, whose text is kept out of tables, and sixty can cut the page in two.
+  `MarkdownOptions` has a field `rects_only_for_tables`, off by default. With
+  it they are looked at for the tables they draw and for nothing else.
+- **A table says where its lines are** (`src/tables/table.rs`,
+  `src/tables/detect_rects/cell_lines.rs`, `src/tables/detect_rects.rs`,
+  `src/tables/detect_lines.rs`). `Table.columns` and `Table.rows` are the
+  middles of the cells, the sides of them or the places of their text, one way
+  in each detector, so nobody could tell where a cell is. `Table` has a field
+  `edges` with the lines on both sides of every column and row, wherever boxes
+  or rules show them. Where the boxes show the rows alone, a line between two
+  columns is in the middle of the room their text leaves. `Table` moved into a
+  file of its own.
+- **A table is looked for once where its columns are boxed**
+  (`src/tables/detect_rects.rs`, `src/markdown/mod.rs`). Rectangles that make
+  no table are a hint where to look for one, and the renderer looked at each
+  hint by itself. The columns of a table that are drawn as a box each name the
+  same rows, so it found the same table once for every column. Hints that share
+  rows are one place now.
+- **The row of a run is looked up** (`src/markdown/baselines.rs`,
+  `src/tables/grid.rs`). Whether a cut between two columns goes through a table
+  was asked by comparing each run with every row found so far, and each row
+  with every run of the page. The rows of a table without boxes were gone
+  through for every run as well. On a page of 100,000 boxes and on one of 8,000
+  rows half of the time went there. The answers are the same.
 
 ## How the patches are kept auditable
 
