@@ -118,17 +118,13 @@ message PdfOptions {
 
   // Also stream the tables the detector found on each page, as one
   // `tables` event per page carrying a page with any. Default false.
+  // `TablePages` says which pages are looked at.
   //
-  // Data is looked for only on a page that looks like it holds a table or
-  // that could not be judged (`TablePages`), a table of contents on every
-  // page.
-  //
-  // The detector works from the same positioned runs the markdown is
-  // rendered from and reports the column and row boundaries in page
-  // points, which is the richest geometry available anywhere on this wire.
-  // Markdown can only render a table as pipe characters, so this is the
-  // only form in which a table survives as a table. It costs nothing
-  // beyond the extraction pass that is already running.
+  // The detector works from the positioned runs the markdown is rendered
+  // from and reports the column and row boundaries in page points, the
+  // richest geometry on this wire. Markdown can only render a table as pipe
+  // characters, so this is the only form in which a table survives as a
+  // table. It costs nothing beyond the extraction that is running anyway.
   bool emit_tables = 8;
 
   // Report the page's chrome on `PageMarkdown.furniture`, and the body
@@ -523,16 +519,14 @@ message PageOcrReasons {
 // LayoutComplexity reports whether the text layer's layout is simple
 // enough for plain markdown to represent faithfully.
 //
-// It is computed from extracted text positions, which is why it arrives on
-// the `status` trailer rather than on `info`: detection alone does not
-// look at positions.
+// It is computed from extracted text positions, so it arrives on the
+// `status` trailer and not on `info`: detection looks at no positions.
 message LayoutComplexity {
   // True when any page has tables or multi-column text.
   bool is_complex = 1;
 
-  // 1-indexed pages where a table of data was detected. FULL mode without a
-  // password looks for one only on the pages of `TablePages`, so it can list
-  // fewer than ANALYZE mode, which looks on every page.
+  // 1-indexed pages where a table of data was detected. `TablePages` says
+  // which pages are looked at.
   repeated uint32 pages_with_tables = 2;
 
   // 1-indexed pages where multi-column text was detected.

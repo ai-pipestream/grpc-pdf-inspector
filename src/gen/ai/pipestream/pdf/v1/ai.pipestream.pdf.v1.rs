@@ -83,17 +83,13 @@ pub struct PdfOptions {
     pub emit_structure: bool,
     /// Also stream the tables the detector found on each page, as one
     /// `tables` event per page carrying a page with any. Default false.
+    /// `TablePages` says which pages are looked at.
     ///
-    /// Data is looked for only on a page that looks like it holds a table or
-    /// that could not be judged (`TablePages`), a table of contents on every
-    /// page.
-    ///
-    /// The detector works from the same positioned runs the markdown is
-    /// rendered from and reports the column and row boundaries in page
-    /// points, which is the richest geometry available anywhere on this wire.
-    /// Markdown can only render a table as pipe characters, so this is the
-    /// only form in which a table survives as a table. It costs nothing
-    /// beyond the extraction pass that is already running.
+    /// The detector works from the positioned runs the markdown is rendered
+    /// from and reports the column and row boundaries in page points, the
+    /// richest geometry on this wire. Markdown can only render a table as pipe
+    /// characters, so this is the only form in which a table survives as a
+    /// table. It costs nothing beyond the extraction that is running anyway.
     #[prost(bool, tag="8")]
     pub emit_tables: bool,
     /// Report the page's chrome on `PageMarkdown.furniture`, and the body
@@ -351,17 +347,15 @@ pub struct PageOcrReasons {
 /// LayoutComplexity reports whether the text layer's layout is simple
 /// enough for plain markdown to represent faithfully.
 ///
-/// It is computed from extracted text positions, which is why it arrives on
-/// the `status` trailer rather than on `info`: detection alone does not
-/// look at positions.
+/// It is computed from extracted text positions, so it arrives on the
+/// `status` trailer and not on `info`: detection looks at no positions.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct LayoutComplexity {
     /// True when any page has tables or multi-column text.
     #[prost(bool, tag="1")]
     pub is_complex: bool,
-    /// 1-indexed pages where a table of data was detected. FULL mode without a
-    /// password looks for one only on the pages of `TablePages`, so it can list
-    /// fewer than ANALYZE mode, which looks on every page.
+    /// 1-indexed pages where a table of data was detected. `TablePages` says
+    /// which pages are looked at.
     #[prost(uint32, repeated, tag="2")]
     pub pages_with_tables: ::prost::alloc::vec::Vec<u32>,
     /// 1-indexed pages where multi-column text was detected.
@@ -1877,7 +1871,11 @@ pub mod parse_pdf_response {
 /// millisecond a page.
 ///
 /// The detectors here look for data on the pages in the two lists and on no
-/// other, whether or not this event was asked for.
+/// other, whether or not this event was asked for. A table of contents is
+/// looked for on every page. So is data in ANALYZE mode and in a document
+/// opened with a password, where nothing is judged: for the same file
+/// `LayoutComplexity.pages_with_tables` can list more pages in ANALYZE mode
+/// than in FULL mode.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct TablePages {
     /// The pages, 1-indexed, in requested page order. Empty when no page looks
