@@ -3,8 +3,12 @@
 //! Boxes around paragraphs, a frame in a frame, the bands of colour behind a
 //! page: their edges make a grid as well, and it has nothing to do with the
 //! text. A table made of it shows every line in pieces, or a whole page in one
-//! cell. In a table the lines keep to their columns, and what goes across them
-//! is a heading, or a cell of a line or two.
+//! cell. In most tables the lines keep to their columns, and what goes across
+//! them is a heading, or a cell of a line or two.
+//!
+//! Three lines in a cell over several columns look the same as a paragraph,
+//! and their table is left out too. On 4,999 labelled pages 105 grids are left
+//! out, and 8 of them are such tables.
 
 use super::highlight::{joined, PageRows, Span};
 
