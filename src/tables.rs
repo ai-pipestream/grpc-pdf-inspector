@@ -21,6 +21,8 @@
 //! and running it here is what makes a ruled table detect at least as well
 //! as a borderless one instead of worse.
 
+use std::collections::HashSet;
+
 use pdf_inspector::tables::{
     Table, TableKind, detect_tables, detect_tables_from_lines, detect_tables_from_rects,
 };
@@ -71,11 +73,17 @@ pub fn page_tables(
 /// would stop the search before the ruled data table below it was found.
 /// The last detector's answer is kept whatever it is, so a page whose only
 /// table is a table of contents still reports it.
+///
+/// Boxes end the search for ruled tables only: the text they leave over is
+/// searched for tables set by alignment, as the renderer searches it, so that
+/// each table it prints next to a boxed one has a grid here.
 fn detect(page_no: u32, items: &[TextItem], rects: &[PdfRect], lines: &[PdfLine]) -> Vec<Table> {
     let has_data = |tables: &[Table]| tables.iter().any(|table| table.kind == TableKind::Data);
 
-    let (from_rects, _hints) = detect_tables_from_rects(items, rects, page_no);
+    let (mut from_rects, _hints) = detect_tables_from_rects(items, rects, page_no);
     if has_data(&from_rects) {
+        let aligned = detect_in_the_rest(items, &from_rects);
+        from_rects.extend(aligned);
         return from_rects;
     }
     let from_lines = detect_tables_from_lines(items, lines, page_no);
@@ -92,6 +100,26 @@ fn detect(page_no: u32, items: &[TextItem], rects: &[PdfRect], lines: &[PdfLine]
         .into_iter()
         .find(|tables| !tables.is_empty())
         .unwrap_or_default()
+}
+
+/// The tables that alignment alone shows in the items no table of `found`
+/// claims.
+fn detect_in_the_rest(items: &[TextItem], found: &[Table]) -> Vec<Table> {
+    let claimed: HashSet<usize> = found
+        .iter()
+        .flat_map(|table| table.item_indices.iter().copied())
+        .collect();
+    let (places, rest): (Vec<usize>, Vec<TextItem>) = items
+        .iter()
+        .enumerate()
+        .filter(|(place, _)| !claimed.contains(place))
+        .map(|(place, item)| (place, item.clone()))
+        .unzip();
+    let mut tables = detect_tables(&rest, body_font_size(items), false);
+    for index in tables.iter_mut().flat_map(|table| &mut table.item_indices) {
+        *index = places[*index];
+    }
+    tables
 }
 
 /// How far a row boundary may sit past the end of the vertical rules and

@@ -833,14 +833,14 @@ fn parse(
                     .collect();
 
                 // Rendered with the page's own `*`, `#`, backtick and `<`
-                // characters told apart from the markup written around
-                // them. The renderer is the only place that knows which is
-                // which, and the fold reads structure out of this string.
+                // characters told apart from the markup around them, which
+                // only the renderer can do, and with the page's rectangles:
+                // the fold reads its tables out of this string.
                 let rendered =
                     pdf_inspector::to_marked_markdown_from_items_with_rects_and_page_count(
                         page_items,
                         MarkdownOptions::default(),
-                        &[],
+                        of_page(&rects, page_no),
                         detected.page_count,
                     );
                 let (markdown, literal_offsets) = trimmed(rendered);

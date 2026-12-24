@@ -200,6 +200,224 @@ async fn the_fold_puts_the_grid_in_the_documents_tables_not_in_a_paragraph() {
     }
 }
 
+/// Prose over a table whose cells are drawn as boxes, one rectangle for
+/// each, with no line on the page, and `beneath` under it. The cells hold
+/// prose of every width, so the boxes are all that says "table".
+fn boxed_table_pdf(beneath: &str) -> Vec<u8> {
+    let mut content = String::new();
+    for line in 0..4 {
+        let y = 760 - 14 * line;
+        content.push_str(&format!(
+            "BT /F1 11 Tf 72 {y} Td (Introductory line {line} of ordinary running prose, set to fill the measure.) Tj ET\n"
+        ));
+    }
+    for (row, cells) in BOXED_CELLS.iter().enumerate() {
+        let bottom = 670 - 30 * row;
+        for ((left, width), text) in [(72, 148), (220, 320)].into_iter().zip(cells) {
+            content.push_str(&format!(
+                "{left} {bottom} {width} 30 re S\nBT /F1 10 Tf {} {} Td ({text}) Tj ET\n",
+                left + 6,
+                bottom + 10
+            ));
+        }
+    }
+    content.push_str(beneath);
+    common::framed_pdf(&content, None, None)
+}
+
+/// What the cells of [`boxed_table_pdf`] hold.
+const BOXED_CELLS: [[&str; 2]; 4] = [
+    [
+        "Analytical Engine",
+        "A general purpose machine described in 1837 and never built.",
+    ],
+    [
+        "Difference Engine",
+        "A special purpose calculator for polynomial tables.",
+    ],
+    [
+        "Jacquard loom",
+        "The punched card mechanism both engines borrowed from weaving.",
+    ],
+    [
+        "Notes upon it",
+        "The 1843 translation whose appendix carries the first program.",
+    ],
+];
+
+#[tokio::test]
+async fn a_table_drawn_as_boxes_is_a_table_of_the_document() {
+    // The grid was on the wire all along. The renderer was not told where
+    // the page's rectangles are, so its markdown had the cells as prose, and
+    // the Document, which is read out of the markdown, had no table.
+    let harness = common::start().await;
+    let events = harness
+        .parse(
+            &boxed_table_pdf(""),
+            pb::PdfOptions {
+                emit_document: true,
+                emit_tables: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("the fixture should parse");
+
+    let grids = common::tables(&events);
+    assert_eq!(grids[0].tables.len(), 1, "the boxes are a grid");
+    let wire: Vec<&str> = grids[0].tables[0]
+        .rows
+        .iter()
+        .flat_map(|row| row.cells.iter().map(String::as_str))
+        .collect();
+    assert_eq!(wire, BOXED_CELLS.concat(), "with the cells of the page");
+
+    let document = common::documents(&events)[0];
+    assert_eq!(document.tables.len(), 1, "and it is a table, once");
+    let table = &document.tables[0];
+    let data = table.data.as_ref().expect("a grid");
+    let cells: Vec<&str> = data
+        .table_cells
+        .iter()
+        .map(|cell| cell.text.as_str())
+        .collect();
+    assert_eq!(cells, BOXED_CELLS.concat(), "with the same cells");
+    assert!(
+        data.table_cells.iter().all(|cell| cell.bbox.is_some()),
+        "each in its place"
+    );
+    assert!(table.prov[0].bbox.is_some(), "and so is the table");
+
+    let prose: Vec<String> = common::placed(document)
+        .into_iter()
+        .map(|item| item.text)
+        .collect();
+    assert_eq!(
+        prose.iter().filter(|text| text.contains("Engine")).count(),
+        0,
+        "no cell is left behind as prose: {prose:?}"
+    );
+    assert!(
+        prose
+            .iter()
+            .any(|text| text.contains("Introductory line 0")),
+        "and the prose is not swallowed: {prose:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_table_set_by_alignment_under_a_boxed_one_has_a_grid_too() {
+    // The boxes used to end the search for tables, so the one below them had
+    // no grid: its cells were nowhere on the page, and its own place was
+    // looked up by its text, which a page can hold twice.
+    const ALIGNED: [[&str; 3]; 4] = [
+        ["Year", "Engine", "Cards"],
+        ["1837", "Analytical", "Punched"],
+        ["1843", "Notes", "Woven"],
+        ["1854", "Difference", "None"],
+    ];
+    let mut beneath = String::new();
+    for (row, cells) in ALIGNED.iter().enumerate() {
+        for (x, text) in [72, 240, 400].into_iter().zip(cells) {
+            let y = 480 - 24 * row;
+            beneath.push_str(&format!("BT /F1 11 Tf {x} {y} Td ({text}) Tj ET\n"));
+        }
+    }
+    let harness = common::start().await;
+    let events = harness
+        .parse(
+            &boxed_table_pdf(&beneath),
+            pb::PdfOptions {
+                emit_document: true,
+                emit_tables: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("the fixture should parse");
+
+    let grids = &common::tables(&events)[0].tables;
+    let document = common::documents(&events)[0];
+    let expected = [BOXED_CELLS.concat(), ALIGNED.concat()];
+    assert_eq!(grids.len(), expected.len(), "both tables are grids");
+    assert_eq!(document.tables.len(), expected.len(), "and both are tables");
+    for ((grid, table), cells) in grids.iter().zip(&document.tables).zip(expected) {
+        let wire: Vec<&str> = grid
+            .rows
+            .iter()
+            .flat_map(|row| row.cells.iter().map(String::as_str))
+            .collect();
+        assert_eq!(wire, cells);
+        let data = &table.data.as_ref().expect("a grid").table_cells;
+        let texts: Vec<&str> = data.iter().map(|cell| cell.text.as_str()).collect();
+        assert_eq!(texts, cells);
+        assert!(data.iter().all(|cell| cell.bbox.is_some()), "{cells:?}");
+        let (extent, bbox) = (
+            &grid.bbox.as_ref().unwrap(),
+            &table.prov[0].bbox.as_ref().unwrap(),
+        );
+        assert_eq!((extent.x, extent.y), (bbox.l, bbox.b), "{cells:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_table_with_a_few_shaded_rows_is_one_table() {
+    // Each shaded cell is a rectangle, and the rectangles of three rows are
+    // a grid. That grid was the page's table, without the nine rows around
+    // it, because boxes are asked before alignment.
+    const SHADED: std::ops::Range<usize> = 5..8;
+    let mut content = String::new();
+    let mut expected = Vec::new();
+    for row in 0..12 {
+        let y = 700 - 18 * row;
+        for (column, name) in ["Year", "Cards", "Looms", "Wheels"].iter().enumerate() {
+            let x = 72 + 120 * column;
+            let text = match row {
+                0 => name.to_string(),
+                _ => format!("{}", 1830 + row + 217 * row * column),
+            };
+            if SHADED.contains(&row) {
+                let (left, bottom) = (x - 4, y - 5);
+                content.push_str(&format!("0.9 g {left} {bottom} 120 18 re f 0 g\n"));
+            }
+            content.push_str(&format!("BT /F1 11 Tf {x} {y} Td ({text}) Tj ET\n"));
+            expected.push(text);
+        }
+    }
+    let harness = common::start().await;
+    let events = harness
+        .parse(
+            &common::framed_pdf(&content, None, None),
+            pb::PdfOptions {
+                emit_document: true,
+                emit_tables: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("the fixture should parse");
+
+    let grids = &common::tables(&events)[0].tables;
+    assert_eq!(grids.len(), 1, "one grid");
+    let wire: Vec<&str> = grids[0]
+        .rows
+        .iter()
+        .flat_map(|row| row.cells.iter().map(String::as_str))
+        .collect();
+    assert_eq!(wire, expected, "with every row");
+
+    let document = common::documents(&events)[0];
+    assert_eq!(document.tables.len(), 1, "one table");
+    let data = document.tables[0].data.as_ref().expect("a grid");
+    let cells: Vec<&str> = data
+        .table_cells
+        .iter()
+        .map(|cell| cell.text.as_str())
+        .collect();
+    assert_eq!(cells, expected, "with every row");
+    assert!(document.texts.is_empty(), "and nothing beside it");
+}
+
 #[tokio::test]
 async fn a_pipe_block_is_never_given_another_detectors_grid() {
     // The line detector reports the ruled grid and only it; the renderer
