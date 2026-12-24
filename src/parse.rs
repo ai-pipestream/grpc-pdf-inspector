@@ -737,6 +737,7 @@ fn parse(
                     of_page(&rects, page_no),
                     of_page(&lines, page_no),
                     rotated_pages.contains(&page_no),
+                    downward_pages.contains(&page_no),
                     data_tables,
                 );
                 if page_tables.as_ref().is_some_and(tables::has_data_table) {

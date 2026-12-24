@@ -173,6 +173,47 @@ async fn a_cell_is_the_room_between_the_rules() {
 }
 
 #[tokio::test]
+async fn text_that_reads_down_the_sheet_is_in_its_boxes() {
+    // Tables of a sheet that lies on its side, one between rules and one of
+    // boxes that touch. A point of the table is (y, 792 - x) on the sheet.
+    let (xs, ys) = (
+        [72.0, 152.0, 282.0, 420.0, 560.0].as_slice(),
+        [520.0, 460.0, 440.0, 350.0, 320.0, 304.0, 250.0].as_slice(),
+    );
+    let across = ys.iter().map(|y| format!("{y} 720 m {y} 232 l S\n"));
+    let down = xs.iter().map(|x| 792.0 - x);
+    let down = down.map(|y| format!("250 {y} m 520 {y} l S\n"));
+    let rules: String = across.chain(down).collect();
+    let sides = [72.0, 172.0, 272.0, 372.0, 472.0].as_slice();
+    let rows: Vec<f64> = (0..=8).map(|row| 500.0 - 14.0 * f64::from(row)).collect();
+    let boxes: String = between(sides, &rows)
+        .0
+        .iter()
+        .map(|(_, [x, y, width, height])| (y, 792.0 - x - width, height, width))
+        .map(|(x, y, width, height)| format!("{x} {y} {width} {height} re S\n"))
+        .collect();
+    for (lines, xs, ys) in [(&rules, xs, ys), (&boxes, sides, &rows)] {
+        // At the left of its cell, or at the right of it.
+        for right in [0.0, 1.0] {
+            let mut content = format!("{lines}q 0 -1 1 0 0 792 cm\n");
+            let mut cells = 0;
+            for (row, band) in ys.windows(2).enumerate() {
+                for (column, sides) in xs.windows(2).enumerate() {
+                    let x = sides[0] + 3.0 + right * (sides[1] - sides[0] - 45.0);
+                    let words = format!("Cell {row}.{column}");
+                    content.push_str(&text(x, band[1] + 4.0, &words));
+                    cells += 1;
+                }
+            }
+            content.push_str("Q\n");
+            for rotate in [None, Some(90), Some(180), Some(270)] {
+                assert_cells_hold_their_runs(&parsed(&content, rotate).await, cells);
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn small_boxes_at_the_foot_do_not_hide_a_table() {
     // Ten rows of a name and four numbers without a rule. Half of the cells
     // are set a size larger, and only the last of the searches finds those.

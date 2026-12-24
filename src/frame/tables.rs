@@ -160,7 +160,7 @@ impl PageFrame {
 
     /// Move a grid whose cells have their boxes. Its edges are the sides of
     /// those, all of them for the columns, and for the rows all but the one
-    /// on top, which the contract leaves to the extent.
+    /// on top: that is for the boxes of the first row to say.
     fn place_drawn(&self, table: &mut pb::TableRegion) {
         let (mut columns, mut rows) = (Vec::new(), Vec::new());
         for cell in table.rows.iter_mut().flat_map(|row| &mut row.boxes) {

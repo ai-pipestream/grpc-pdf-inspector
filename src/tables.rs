@@ -25,6 +25,7 @@
 //! ([`crate::table_pages`]) only a table of contents is one: the detectors
 //! find a grid in much text that is none.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use pdf_inspector::tables::{
@@ -39,8 +40,9 @@ use crate::proto::v1 as pb;
 ///
 /// `items` are the page's runs; `rects` and `lines` may be the whole
 /// document's, because every detector filters them to `page_no` itself.
-/// Without `data` only a table of contents counts as one
-/// ([`crate::table_pages`]).
+/// `turned` says that the library read the page sideways, and `down` that
+/// its text reads down the sheet there. Without `data` only a table of
+/// contents counts as one ([`crate::table_pages`]).
 #[must_use]
 pub fn page_tables(
     page_no: u32,
@@ -48,6 +50,7 @@ pub fn page_tables(
     rects: &[PdfRect],
     lines: &[PdfLine],
     turned: bool,
+    down: bool,
     data: bool,
 ) -> Option<pb::PageTables> {
     // The rectangle detector strips image placeholders before it clusters,
@@ -61,7 +64,7 @@ pub fn page_tables(
         .filter(|item| !matches!(item.item_type, ItemType::Image))
         .cloned()
         .collect();
-    let mut detected = detect(page_no, &laid_out, rects, lines, data);
+    let mut detected = detect(page_no, &laid_out, rects, lines, down, data);
     for table in &mut detected {
         trim_rows_outside_the_rules(table, &laid_out, lines, page_no);
     }
@@ -84,23 +87,29 @@ pub fn page_tables(
 /// Boxes end the search for ruled tables only: the text they leave over is
 /// searched for tables set by alignment, as the renderer searches it, so that
 /// each table it prints next to a boxed one has a grid here.
+///
+/// Boxes and rules stand where the page draws them, so the runs do as well
+/// for the two detectors that go by them ([`where_drawn`]). The third one
+/// goes by where the runs start.
 fn detect(
     page_no: u32,
     items: &[TextItem],
     rects: &[PdfRect],
     lines: &[PdfLine],
+    down: bool,
     data: bool,
 ) -> Vec<Table> {
     let has_data =
         |tables: &[Table]| data && tables.iter().any(|table| table.kind == TableKind::Data);
 
-    let (mut from_rects, _hints) = detect_tables_from_rects(items, rects, page_no);
+    let drawn = where_drawn(items, down);
+    let (mut from_rects, _hints) = detect_tables_from_rects(&drawn, rects, page_no);
     if has_data(&from_rects) {
         let aligned = detect_in_the_rest(items, &from_rects);
         from_rects.extend(aligned);
         return from_rects;
     }
-    let from_lines = detect_tables_from_lines(items, lines, page_no);
+    let from_lines = detect_tables_from_lines(&drawn, lines, page_no);
     if has_data(&from_lines) {
         return from_lines;
     }
@@ -118,6 +127,20 @@ fn detect(
         .into_iter()
         .find(|tables| !tables.is_empty())
         .unwrap_or_default()
+}
+
+/// The runs with their left end as `x`. A run starts there but on a page
+/// whose text reads `down` the sheet, where it runs towards smaller `x` in the
+/// library's frame (`crate::frame`).
+fn where_drawn(items: &[TextItem], down: bool) -> Cow<'_, [TextItem]> {
+    if !down {
+        return Cow::Borrowed(items);
+    }
+    let mut items = items.to_vec();
+    for item in &mut items {
+        item.x -= item.width;
+    }
+    Cow::Owned(items)
 }
 
 /// The tables that alignment alone shows in the items no table of `found`
@@ -467,7 +490,7 @@ mod tests {
                 items.push(placed(left, 72.0, y));
                 items.push(placed(right, 500.0, y));
             }
-            let found = page_tables(1, &items, &[], &[], false, data)?;
+            let found = page_tables(1, &items, &[], &[], false, false, data)?;
             Some(
                 found
                     .tables
@@ -742,7 +765,7 @@ mod tests {
             vertical(330.0, 168.0, 362.0),
         ];
         let tables =
-            page_tables(1, &items, &[], &lines, false, true).expect("the grid is detected");
+            page_tables(1, &items, &[], &lines, false, false, true).expect("the grid is detected");
         let rows: Vec<&[String]> = tables.tables[0]
             .rows
             .iter()
