@@ -1015,10 +1015,12 @@ fn build_open_edge_grid_table_for_rules(
     item_indices.sort_unstable();
     item_indices.dedup();
 
-    let mut rows = Vec::with_capacity(row_edges.len());
-    rows.push(header_y);
-    rows.extend_from_slice(&row_edges[..row_edges.len() - 1]);
-    Some(Table::new(col_edges, rows, cells, item_indices))
+    // No line is drawn above the header: its text ends there.
+    let header_tops = header_rows.iter().flat_map(|row| &row.1);
+    let header_top = header_tops.map(|(_, item)| item.y + item.height).fold(y_top, f32::max);
+    let rows = [&[header_y], &row_edges[..row_edges.len() - 1]].concat();
+    let edges: Vec<f32> = std::iter::once(header_top).chain(row_edges).collect();
+    Some(Table::new(col_edges.clone(), rows, cells, item_indices).with_edges(col_edges, edges))
 }
 
 fn build_open_edge_grid_tables(
@@ -2084,12 +2086,9 @@ fn detect_tables_from_lines_inner(
         page, num_rows, num_cols, item_indices.len(), page_item_count, non_empty_rows, cols_with_content
     );
 
-    let legacy_table = Table::new(
-        col_edges,
-        row_edges_desc[..num_rows].to_vec(),
-        cells,
-        item_indices,
-    );
+    let rows = row_edges_desc[..num_rows].to_vec();
+    let legacy_table = Table::new(col_edges.clone(), rows, cells, item_indices)
+        .with_edges(col_edges, row_edges_desc);
     let legacy_tables = if overlaps_multiple_tables(&legacy_table, &independent_segment_tables) {
         log::debug!(
             "detect_lines p{}: rejected page-wide grid spanning multiple independent segment grids",
@@ -3597,6 +3596,7 @@ mod tests {
         );
         assert_eq!(tables[0].cells[1][0], "Pack");
         assert_eq!(tables[0].cells[2][3], "Search use");
+        assert_eq!(tables[0].rows, [375.0, 360.0, 275.0], "a header is where its text is");
     }
 
     #[test]

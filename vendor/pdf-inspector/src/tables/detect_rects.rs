@@ -9,6 +9,7 @@ use crate::types::{PdfRect, TextItem};
 use super::Table;
 
 mod bars;
+mod cell_lines;
 mod crossed;
 pub(crate) mod highlight;
 
@@ -1277,7 +1278,12 @@ fn detect_stacked_box_table(
     );
     let columns = vec![boxes[0].0 + boxes[0].2 / 2.0];
     let rows: Vec<f32> = boxes.iter().map(|b| b.1 + b.3 / 2.0).collect();
-    Some(Table::new(columns, rows, cells, item_indices))
+    // Two boxes with a gap between them share it.
+    let mut y = vec![boxes[0].1 + boxes[0].3];
+    y.extend(boxes.windows(2).map(|pair| (pair[0].1 + pair[1].1 + pair[1].3) / 2.0));
+    y.push(boxes[boxes.len() - 1].1);
+    let x = vec![boxes[0].0, boxes[0].0 + boxes[0].2];
+    Some(Table::new(columns, rows, cells, item_indices).with_edges(x, y))
 }
 
 fn merge_overlapping_hints(mut hints: Vec<RectHintRegion>) -> Vec<RectHintRegion> {
@@ -1589,14 +1595,6 @@ fn try_build_grid(
         propagate_merged_cells(&mut cells, &col_edges, &row_edges, group_rects, skip_rects);
     }
 
-    // Compute column centers and row centers for the Table struct
-    let columns: Vec<f32> = (0..num_cols)
-        .map(|c| (col_edges[c] + col_edges[c + 1]) / 2.0)
-        .collect();
-    let rows: Vec<f32> = (0..num_rows)
-        .map(|r| (row_edges[r] + row_edges[r + 1]) / 2.0)
-        .collect();
-
     // Skip if no text was assigned
     if item_indices.is_empty() {
         debug!("  rejected: no text items assigned to grid");
@@ -1684,8 +1682,8 @@ fn try_build_grid(
         }
     }
     // Trim outer empty columns
-    let (columns, cells) = if first_col > 0 || last_col < num_cols - 1 {
-        let trimmed_cols: Vec<f32> = columns[first_col..=last_col].to_vec();
+    let (col_edges, cells) = if first_col > 0 || last_col < num_cols - 1 {
+        let trimmed_edges: Vec<f32> = col_edges[first_col..=last_col + 1].to_vec();
         let trimmed_cells: Vec<Vec<String>> = cells
             .iter()
             .map(|row| row[first_col..=last_col].to_vec())
@@ -1696,12 +1694,12 @@ fn try_build_grid(
             first_col,
             last_col
         );
-        (trimmed_cols, trimmed_cells)
+        (trimmed_edges, trimmed_cells)
     } else {
-        (columns, cells)
+        (col_edges, cells)
     };
 
-    GridResult::Ok(Table::new(columns, rows, cells, item_indices))
+    GridResult::Ok(Table::between(col_edges, row_edges, cells, item_indices))
 }
 
 /// Deduplicate nearby edge values within a tolerance, returning sorted unique edges.
@@ -2153,13 +2151,6 @@ fn detect_row_stripe_table(
         return None;
     }
 
-    let column_centers: Vec<f32> = (0..num_cols)
-        .map(|c| (col_edges[c] + col_edges[c + 1]) / 2.0)
-        .collect();
-    let row_centers: Vec<f32> = (0..num_rows)
-        .map(|r| (row_edges[r] + row_edges[r + 1]) / 2.0)
-        .collect();
-
     debug!(
         "  row-stripe table accepted: {}x{}, {:.0}% density",
         num_rows,
@@ -2167,7 +2158,7 @@ fn detect_row_stripe_table(
         content_ratio * 100.0
     );
 
-    Some(Table::new(column_centers, row_centers, cells, item_indices))
+    Some(cell_lines::table_of_text_columns(items, col_edges, row_edges, cells, item_indices))
 }
 
 /// Detect a grid that swallowed body text instead of tabular data.
@@ -2610,6 +2601,9 @@ fn detect_row_stripe_table_from_cell_rects(
 
     // If rect Y-edges are insufficient for row structure, use the rect
     // bounding box to scope items and derive rows from text Y-positions.
+    // Those have the baselines in their middle, so the letters themselves are
+    // in the same rows half a letter further up.
+    let mut lift = 0.0;
     let row_edges = if y_edges.len() >= 4 {
         let mut edges = y_edges;
         edges.sort_by(|a, b| b.total_cmp(a));
@@ -2647,6 +2641,7 @@ fn detect_row_stripe_table_from_cell_rects(
             hs.sort_by(|a, b| a.total_cmp(b));
             hs[hs.len() / 2]
         };
+        lift = median_h * 0.5;
         let mut ys: Vec<f32> = region_items.iter().map(|i| i.y).collect();
         ys.sort_by(|a, b| b.total_cmp(a));
         let mut edges = Vec::new();
@@ -3039,13 +3034,6 @@ fn detect_row_stripe_table_from_cell_rects(
         }
     }
 
-    let column_centers: Vec<f32> = (0..num_cols)
-        .map(|c| (col_edges[c] + col_edges[c + 1]) / 2.0)
-        .collect();
-    let row_centers: Vec<f32> = (0..num_rows)
-        .map(|r| (row_edges[r] + row_edges[r + 1]) / 2.0)
-        .collect();
-
     debug!(
         "  cell-rect table accepted: {}x{}, {:.0}% density",
         num_rows,
@@ -3053,7 +3041,12 @@ fn detect_row_stripe_table_from_cell_rects(
         non_empty_cells as f32 / total_cells * 100.0
     );
 
-    Some(Table::new(column_centers, row_centers, cells, item_indices))
+    let x = match columns_from_text {
+        true => cell_lines::beside_text(items, &col_edges, &item_indices),
+        false => col_edges.clone(),
+    };
+    let y = row_edges.iter().map(|line| line + lift).collect();
+    Some(Table::between(col_edges, row_edges, cells, item_indices).with_edges(x, y))
 }
 
 /// Merge wrapped description-line bands back into their visual data rows.
@@ -3352,13 +3345,6 @@ fn detect_merged_cluster_table(
         }
     }
 
-    let column_centers: Vec<f32> = (0..num_cols)
-        .map(|c| (col_edges[c] + col_edges[c + 1]) / 2.0)
-        .collect();
-    let row_centers: Vec<f32> = (0..num_rows)
-        .map(|r| (row_edges[r] + row_edges[r + 1]) / 2.0)
-        .collect();
-
     debug!(
         "  merged-cluster table accepted: {}x{}, {:.0}% density",
         num_rows,
@@ -3366,7 +3352,7 @@ fn detect_merged_cluster_table(
         content_ratio * 100.0
     );
 
-    Some(Table::new(column_centers, row_centers, cells, item_indices))
+    Some(cell_lines::table_of_text_columns(items, col_edges, row_edges, cells, item_indices))
 }
 
 /// Cluster text item X positions into column centers with a given minimum threshold.
@@ -5398,6 +5384,9 @@ mod tests {
         assert!(table.cells[1][1].contains("host-based firewall"));
         assert!(table.cells[1][1].contains("default-deny rule"));
         assert!(table.cells[2][1].contains("deny unauthorized"));
+        let edges = table.edges.expect("the lines around its cells");
+        assert_eq!(edges.x, col_edges);
+        assert_eq!(edges.y, [340.0, 300.0, 230.0, 160.0], "those between its rows");
     }
 
     /// Wire-bordered 4-column table whose header text is centered/right-aligned

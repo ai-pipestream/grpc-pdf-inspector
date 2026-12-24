@@ -2603,7 +2603,7 @@ mod tests {
 
         let running = running_furniture_keys(&items);
 
-        let table_of = |detection_items: &[TextItem]| crate::tables::Table {
+        let table_of = |detection_items: &[TextItem]| crate::tables::Table { edges: None,
             columns: vec![],
             rows: vec![],
             cells: vec![],

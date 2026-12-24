@@ -774,7 +774,7 @@ mod tests {
             make_item("A", 100.0, 500.0, 8.0),     // small font, in table
             make_item("B", 200.0, 500.0, 8.0),
         ];
-        let mut table = Table {
+        let mut table = Table { edges: None,
             columns: vec![100.0, 200.0],
             rows: vec![500.0, 480.0],
             cells: vec![vec!["A".into(), "B".into()], vec!["C".into(), "D".into()]],
@@ -793,7 +793,7 @@ mod tests {
             make_item("A", 100.0, 500.0, 8.0),
             make_item("B", 200.0, 500.0, 8.0),
         ];
-        let mut table = Table {
+        let mut table = Table { edges: None,
             columns: vec![100.0, 200.0],
             rows: vec![500.0],
             cells: vec![vec!["A".into(), "B".into()]],
@@ -818,7 +818,7 @@ mod tests {
             make_item("A", 100.0, 500.0, 8.0),
             make_item("B", 200.0, 500.0, 8.0),
         ];
-        let mut table = Table {
+        let mut table = Table { edges: None,
             columns: vec![100.0, 200.0],
             rows: vec![500.0, 480.0],
             cells: vec![vec!["A".into(), "B".into()], vec!["C".into(), "D".into()]],
@@ -839,7 +839,7 @@ mod tests {
             make_item("A", 100.0, 500.0, 8.0),
             make_item("B", 200.0, 500.0, 8.0),
         ];
-        let mut table = Table {
+        let mut table = Table { edges: None,
             columns: vec![100.0, 200.0],
             rows: vec![500.0, 480.0],
             cells: vec![vec!["A".into(), "B".into()], vec!["C".into(), "D".into()]],
@@ -860,7 +860,7 @@ mod tests {
             make_item("A", 100.0, 500.0, 8.0),
             make_item("B", 200.0, 500.0, 8.0),
         ];
-        let mut table = Table {
+        let mut table = Table { edges: None,
             columns: vec![100.0, 200.0],
             rows: vec![500.0],
             cells: vec![vec!["A".into(), "B".into()]],
@@ -876,7 +876,7 @@ mod tests {
     #[test]
     fn test_recover_header_row_empty_table() {
         let all_items = vec![make_item("Col1", 100.0, 520.0, 12.0)];
-        let mut table = Table {
+        let mut table = Table { edges: None,
             columns: vec![],
             rows: vec![],
             cells: vec![],
