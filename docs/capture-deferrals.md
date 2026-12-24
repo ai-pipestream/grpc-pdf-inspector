@@ -498,6 +498,38 @@ runs to the next (about 7,700 runs, a table that came out as one paragraph,
   the modules' own go 50,000 levels and 100,000 runs deep on a stack of 128
   KB, and hold `page_tree` against lopdf on 3,000 made-up page trees.
 
+**Rectangles for the renderer (2026-12-24).** A Document is read out of the
+markdown of its pages, and that was rendered without the rectangles the page
+draws. A table whose cells are drawn as boxes was a grid on the wire and prose
+in the Document. The renderer is given the rectangles now. It looks for tables
+in them several times a page, which three patches make right and fast enough.
+
+- *Patch* `e0748c2`: `src/tables/detect_rects/bars.rs`. The rectangles of one
+  breadth are gone through once to tell the bars of a chart from the cells of
+  a table. A sheet of 300 rows and 300 columns took 20 seconds to parse and
+  takes 2.
+- *Patch* `5c9b310`: `src/tables/detect_rects/highlight.rs`. The rectangles
+  behind the shaded rows of a table are a grid of their own, which took those
+  rows out of the table around them. They are no table now when the text goes
+  on outside of them in the same columns.
+- *Patch* `2a1712a`: `src/tables/detect_rects.rs`. Rectangles that are in one
+  cluster already are not compared again in every square of the page they
+  share. The slowest of 2,600 real pages went from 267 milliseconds to 72.
+- *Service*: `src/parse.rs` hands the rectangles over, and `src/tables.rs`
+  looks for tables set by alignment beside those drawn as boxes, as the
+  renderer does, so that both have a grid.
+- *Measured*: on the 503 pages with tables of ParseBench the score of the
+  tables in the Document goes from 25.1 to 29.8 of 100. On 96 research papers
+  the text and the tables score the same. Over 2,599 files a parse takes no
+  more CPU time than before: 2 per cent less on DocLayNet, 25 per cent less on
+  ParseBench, 2 per cent more on the papers.
+- *Not solved*: a table can be in a Document twice, as a grid and as lines of
+  another table, 14 times in the 633 tables of ParseBench. It could before, 12
+  times in 485.
+- *Tests*: `tests/tables.rs`, a table drawn as boxes, one set by alignment
+  under it, and one with shaded rows; the crate's `bars` and `highlight`
+  modules, and its clusters against comparing every pair.
+
 ### What the patches did not change
 
 The FULL layout verdict and the per-page OCR reasons are computed from the

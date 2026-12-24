@@ -283,6 +283,32 @@ reasons in `docs/capture-deferrals.md`.
   the gaps is now added up in one pass, and so is how much lies over each
   bin of the histogram. The columns found are the same.
 
+- **The bars of a chart are looked for once per breadth**
+  (`src/tables/detect_rects/bars.rs`, out of `src/tables/detect_rects.rs`).
+  Whether a cluster of rectangles is a bar chart was asked of every rectangle
+  in it, each time against all the others, and the cells of a large sheet are
+  such a cluster: one of 300 rows and 300 columns took twenty seconds. The
+  rectangles of one breadth are gone through once now, and a cluster that
+  needs more than four million looks is taken for no chart. That is 25 times
+  what any cluster on 35,000 real pages needed, and the answers there are the
+  same.
+- **Shaded rows are not a table of their own**
+  (`src/tables/detect_rects/highlight.rs`, `src/tables/detect_rects.rs`,
+  `src/markdown/mod.rs`). A table that shades some of its rows often draws a
+  rectangle behind each of their cells. Those are a grid, so the shaded rows
+  came out as a small table, and the table around them lost them. Rectangles
+  make no table now, and are no hint where to look for one, when the text goes
+  on outside of them in the same columns: at least three of them, for at
+  least three rows and half as many as the rectangles have. A page is not cut
+  into two halves through such a table either.
+- **Rectangles of one cluster are not compared again**
+  (`src/tables/detect_rects.rs`). Clusters are found by comparing the
+  rectangles that share a square of the page, pair by pair, so a stack of
+  large ones was compared again in every square it covers. That took up to 45
+  milliseconds, and the clusters of a page are asked for several times. A
+  square whose rectangles are in one cluster already is passed over now. The
+  clusters are the same.
+
 ## How the patches are kept auditable
 
 The copy landed in its own commit, with the tree building and testing
