@@ -123,6 +123,49 @@ fn level_ruled_table_page() -> String {
     page
 }
 
+/// What is said of three of the people who walked, each under their name.
+const PEOPLE: [[&str; 5]; 3] = [
+    [
+        "Ada Lovelace, Ph.D.",
+        "Trustee, University of London",
+        "Member, Board of Overseers",
+        "Chair of the Finance Committee",
+        "Walks since October 1989",
+    ],
+    [
+        "Charles Babbage",
+        "Professor Emeritus, Mathematics",
+        "Lucasian Chair at Cambridge",
+        "Fellow of the Royal Society",
+        "Walks since January 1991",
+    ],
+    [
+        "Mary Somerville",
+        "President and Chief Executive",
+        "Somerville Strategies, LLC",
+        "Adjunct Assistant Professor",
+        "Walks since January 2001",
+    ],
+];
+
+/// The people side by side, three times over, between prose. Their lines
+/// stand in rows, and those of one person in a column.
+fn people_page() -> String {
+    let mut page = String::new();
+    for block in 0u32..3 {
+        for (x, person) in [72, 235, 400].into_iter().zip(PEOPLE) {
+            for (line, words) in (0u32..).zip(person) {
+                page += &text(x, 608 - 76 * block - 12 * line, 9, words);
+            }
+        }
+    }
+    for (line, words) in (0u32..).zip(LINES) {
+        page += &text(72, 710 - 12 * line, 9, words);
+        page += &text(72, 370 - 12 * line, 9, words);
+    }
+    page
+}
+
 /// Cells of words, closed by rules on every side.
 fn grid_page() -> String {
     let mut page = prose(720, 14);
@@ -494,4 +537,69 @@ async fn modes_that_read_no_page_name_none() {
         None,
         "a scan has nothing to judge"
     );
+}
+
+/// Everything the server says of a document, its tables twice: as grids and
+/// in the Document.
+async fn all_of(pages: Vec<FramedPage>) -> Vec<pb::parse_pdf_response::Event> {
+    let options = pb::PdfOptions {
+        emit_tables: true,
+        emit_document: true,
+        ..asking()
+    };
+    let harness = common::start().await;
+    let document = common::framed_pages_pdf(pages);
+    harness.parse(&document, options).await.expect("it parses")
+}
+
+#[tokio::test]
+async fn people_side_by_side_are_read_one_after_the_other() {
+    let events = all_of(vec![plain(people_page())]).await;
+    assert_eq!(common::table_pages(&events), Some(&[][..]));
+    assert!(common::tables(&events).is_empty());
+    let document = common::documents(&events)[0];
+    assert!(document.tables.is_empty(), "{:?}", document.tables);
+    let markdown = &common::pages(&events)[0].markdown;
+    for person in PEOPLE {
+        assert_eq!(markdown.matches(&person.join(" ")).count(), 3, "{markdown}");
+    }
+}
+
+#[tokio::test]
+async fn a_table_on_a_page_too_crowded_to_judge_is_still_found() {
+    let mut page = frames_in_frames_page();
+    let tools = [
+        ["Tool", "Kept in"],
+        ["Rods", "The hut"],
+        ["Bags", "The van"],
+        ["Pencils", "The box"],
+    ];
+    for (row, cells) in (0u32..).zip(tools) {
+        for (x, cell) in [1200, 1300].into_iter().zip(cells) {
+            let y = 480 - 20 * row;
+            page.content += &format!("{x} {y} 100 20 re S\n");
+            page.content += &text(x + 5, y + 6, 10, cell);
+        }
+    }
+    let events = all_of(vec![page]).await;
+    let judged = events.iter().find_map(|event| match event {
+        pb::parse_pdf_response::Event::TablePages(pages) => Some(pages),
+        _ => None,
+    });
+    assert_eq!(judged.expect("the table pages").not_judged, [1]);
+    let found = common::tables(&events);
+    assert_eq!(
+        (found.len(), found[0].page_no, found[0].tables.len()),
+        (1, 1, 1)
+    );
+    let document = common::documents(&events)[0];
+    assert_eq!(document.tables.len(), 1);
+    let grid = document.tables[0].data.as_ref().expect("the cells");
+    assert_eq!((grid.num_rows, grid.num_cols), (4, 2));
+    let cells: Vec<&str> = grid
+        .table_cells
+        .iter()
+        .map(|cell| cell.text.as_str())
+        .collect();
+    assert_eq!(cells, tools.concat());
 }

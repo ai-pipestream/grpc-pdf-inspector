@@ -20,6 +20,13 @@
 //! is the cascade the library runs internally for its own layout verdict,
 //! and running it here is what makes a ruled table detect at least as well
 //! as a borderless one instead of worse.
+//!
+//! On a page that does not look like it holds a table
+//! ([`crate::table_pages`]) only a table of contents is one: the detectors
+//! find a grid in much text that is none.
+
+use std::borrow::Cow;
+use std::collections::HashSet;
 
 use pdf_inspector::tables::{
     Table, TableKind, detect_tables, detect_tables_from_lines, detect_tables_from_rects,
@@ -33,6 +40,9 @@ use crate::proto::v1 as pb;
 ///
 /// `items` are the page's runs; `rects` and `lines` may be the whole
 /// document's, because every detector filters them to `page_no` itself.
+/// `turned` says that the library read the page sideways, and `down` that
+/// its text reads down the sheet there. Without `data` only a table of
+/// contents counts as one ([`crate::table_pages`]).
 #[must_use]
 pub fn page_tables(
     page_no: u32,
@@ -40,6 +50,8 @@ pub fn page_tables(
     rects: &[PdfRect],
     lines: &[PdfLine],
     turned: bool,
+    down: bool,
+    data: bool,
 ) -> Option<pb::PageTables> {
     // The rectangle detector strips image placeholders before it clusters,
     // because an image's left edge is not a column edge, and the indices it
@@ -52,10 +64,12 @@ pub fn page_tables(
         .filter(|item| !matches!(item.item_type, ItemType::Image))
         .cloned()
         .collect();
-    let mut detected = detect(page_no, &laid_out, rects, lines);
+    let mut detected = detect(page_no, &laid_out, rects, lines, down, data);
     for table in &mut detected {
         trim_rows_outside_the_rules(table, &laid_out, lines, page_no);
     }
+    // A heading that lost all of its rows is no table.
+    detected.retain(|table| !table.item_indices.is_empty());
     let tables: Vec<pb::TableRegion> = detected
         .iter()
         .map(|table| region(table, &laid_out, turned))
@@ -71,14 +85,33 @@ pub fn page_tables(
 /// would stop the search before the ruled data table below it was found.
 /// The last detector's answer is kept whatever it is, so a page whose only
 /// table is a table of contents still reports it.
-fn detect(page_no: u32, items: &[TextItem], rects: &[PdfRect], lines: &[PdfLine]) -> Vec<Table> {
-    let has_data = |tables: &[Table]| tables.iter().any(|table| table.kind == TableKind::Data);
+///
+/// Boxes end the search for ruled tables only: the text they leave over is
+/// searched for tables set by alignment, as the renderer searches it, so that
+/// each table it prints next to a boxed one has a grid here.
+///
+/// Boxes and rules stand where the page draws them, so the runs do as well
+/// for the two detectors that go by them ([`where_drawn`]). The third one
+/// goes by where the runs start.
+fn detect(
+    page_no: u32,
+    items: &[TextItem],
+    rects: &[PdfRect],
+    lines: &[PdfLine],
+    down: bool,
+    data: bool,
+) -> Vec<Table> {
+    let has_data =
+        |tables: &[Table]| data && tables.iter().any(|table| table.kind == TableKind::Data);
 
-    let (from_rects, _hints) = detect_tables_from_rects(items, rects, page_no);
+    let drawn = where_drawn(items, down);
+    let (mut from_rects, _hints) = detect_tables_from_rects(&drawn, rects, page_no);
     if has_data(&from_rects) {
+        let aligned = detect_in_the_rest(items, &from_rects);
+        from_rects.extend(aligned);
         return from_rects;
     }
-    let from_lines = detect_tables_from_lines(items, lines, page_no);
+    let from_lines = detect_tables_from_lines(&drawn, lines, page_no);
     if has_data(&from_lines) {
         return from_lines;
     }
@@ -86,12 +119,50 @@ fn detect(page_no: u32, items: &[TextItem], rects: &[PdfRect], lines: &[PdfLine]
     if has_data(&heuristic) {
         return heuristic;
     }
-    // No detector found data. Whichever of them found a table of contents
-    // found the only table on the page.
-    [from_rects, from_lines, heuristic]
+    // No detector found data, or none is wanted. Whichever of them found a
+    // table of contents found the only table on the page.
+    let mut found = [from_rects, from_lines, heuristic];
+    for tables in &mut found {
+        tables.retain(|table| table.kind == TableKind::Toc);
+    }
+    found
         .into_iter()
         .find(|tables| !tables.is_empty())
         .unwrap_or_default()
+}
+
+/// The runs with their left end as `x`. A run starts there but on a page
+/// whose text reads `down` the sheet, where it runs towards smaller `x` in the
+/// library's frame (`crate::frame`).
+fn where_drawn(items: &[TextItem], down: bool) -> Cow<'_, [TextItem]> {
+    if !down {
+        return Cow::Borrowed(items);
+    }
+    let mut items = items.to_vec();
+    for item in &mut items {
+        item.x -= item.width;
+    }
+    Cow::Owned(items)
+}
+
+/// The tables that alignment alone shows in the items no table of `found`
+/// claims.
+fn detect_in_the_rest(items: &[TextItem], found: &[Table]) -> Vec<Table> {
+    let claimed: HashSet<usize> = found
+        .iter()
+        .flat_map(|table| table.item_indices.iter().copied())
+        .collect();
+    let (places, rest): (Vec<usize>, Vec<TextItem>) = items
+        .iter()
+        .enumerate()
+        .filter(|(place, _)| !claimed.contains(place))
+        .map(|(place, item)| (place, item.clone()))
+        .unzip();
+    let mut tables = detect_tables(&rest, body_font_size(items), false);
+    for index in tables.iter_mut().flat_map(|table| &mut table.item_indices) {
+        *index = places[*index];
+    }
+    tables
 }
 
 /// How far a row boundary may sit past the end of the vertical rules and
@@ -165,7 +236,12 @@ fn trim_rows_outside_the_rules(
     {
         table.rows.remove(0);
         table.cells.remove(0);
-        let floor = table.rows[0] + RULE_TOLERANCE;
+        let mut floor = table.rows[0];
+        if let Some(edges) = &mut table.edges {
+            edges.y.remove(0);
+            floor = edges.y[0];
+        }
+        let floor = floor + RULE_TOLERANCE;
         table
             .item_indices
             .retain(|index| items.get(*index).is_none_or(|item| item.y <= floor));
@@ -176,12 +252,17 @@ fn trim_rows_outside_the_rules(
     {
         table.rows.pop();
         table.cells.pop();
+        let mut ceiling = table.rows[table.rows.len() - 1];
+        if let Some(edges) = &mut table.edges {
+            edges.y.pop();
+            ceiling = edges.y[edges.y.len() - 1];
+        }
         // The ceiling below which a run is outside the grid is the new
         // trailing row's own boundary, not the one just discarded — using
         // the discarded row's y left runs sitting exactly on it (the usual
         // case: detectors report a row at its own text baseline) inside
         // the tolerance band and off the page they were sent back to.
-        let ceiling = table.rows[table.rows.len() - 1] - RULE_TOLERANCE;
+        let ceiling = ceiling - RULE_TOLERANCE;
         table
             .item_indices
             .retain(|index| items.get(*index).is_none_or(|item| item.y >= ceiling));
@@ -199,19 +280,27 @@ pub fn has_data_table(tables: &pb::PageTables) -> bool {
 }
 
 /// One detected table as the wire message, in the frame the detector read
-/// it in; the cells' boxes are cut and placed with the page
+/// it in. Its cells have boxes where the page draws the lines between them;
+/// the others' are cut, and all of them placed, with the page
 /// (`crate::frame::PageFrame::place_tables`).
 fn region(table: &Table, items: &[TextItem], turned: bool) -> pb::TableRegion {
+    // Without lines on the page, what the lists hold is the detector's to
+    // say, and the lists alone say where the cells are.
+    let (columns, rows) = match &table.edges {
+        Some(edges) => (&edges.x[..], edges.y.get(1..).unwrap_or_default()),
+        None => (&table.columns[..], &table.rows[..]),
+    };
     pb::TableRegion {
         bbox: bbox(table, items, turned),
-        column_boundaries: table.columns.iter().map(|x| f64::from(*x)).collect(),
-        row_boundaries: table.rows.iter().map(|y| f64::from(*y)).collect(),
+        column_boundaries: columns.iter().map(|x| f64::from(*x)).collect(),
+        row_boundaries: rows.iter().map(|y| f64::from(*y)).collect(),
         rows: table
             .cells
             .iter()
-            .map(|row| pb::TableCells {
-                cells: row.clone(),
-                boxes: Vec::new(),
+            .enumerate()
+            .map(|(row, cells)| pb::TableCells {
+                cells: cells.clone(),
+                boxes: between_lines(table, row),
             })
             .collect(),
         kind: match table.kind {
@@ -220,6 +309,27 @@ fn region(table: &Table, items: &[TextItem], turned: bool) -> pb::TableRegion {
         }
         .into(),
     }
+}
+
+/// The boxes of a row's cells between the lines the page draws around them.
+fn between_lines(table: &Table, row: usize) -> Vec<pb::Rect> {
+    let Some(edges) = &table.edges else {
+        return Vec::new();
+    };
+    let Some(&[top, bottom]) = edges.y.get(row..row + 2) else {
+        return Vec::new();
+    };
+    edges
+        .x
+        .windows(2)
+        .take(table.cells[row].len())
+        .map(|sides| pb::Rect {
+            x: f64::from(sides[0]),
+            y: f64::from(bottom),
+            width: f64::from(sides[1]) - f64::from(sides[0]),
+            height: f64::from(top) - f64::from(bottom),
+        })
+        .collect()
 }
 
 /// The table's extent, measured from the runs it claims.
@@ -289,6 +399,7 @@ pub fn body_font_size(items: &[TextItem]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pdf_inspector::tables::TableEdges;
     use pdf_inspector::types::ItemType;
 
     fn item(text: &str, font_size: f32) -> TextItem {
@@ -370,6 +481,44 @@ mod tests {
     fn a_grid_that_claims_no_run_claims_no_extent() {
         let table = Table::new(Vec::new(), Vec::new(), Vec::new(), Vec::new());
         assert!(region(&table, &[], false).bbox.is_none());
+    }
+
+    #[test]
+    fn a_page_without_data_can_have_a_table_of_contents() {
+        let kinds = |rows: &[[&str; 2]], data| {
+            let mut items = Vec::new();
+            for (y, [left, right]) in (0u8..).zip(rows) {
+                let y = 700.0 - 20.0 * f32::from(y);
+                items.push(placed(left, 72.0, y));
+                items.push(placed(right, 500.0, y));
+            }
+            let found = page_tables(1, &items, &[], &[], false, false, data)?;
+            Some(
+                found
+                    .tables
+                    .iter()
+                    .map(pb::TableRegion::kind)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let contents = [
+            ["Introduction", "1"],
+            ["Tools for the round", "4"],
+            ["The three observers", "9"],
+            ["What the round found", "15"],
+            ["Where the notes are kept", "22"],
+        ];
+        let observers = [
+            ["Observer", "Round"],
+            ["Peregrine Falcon", "April"],
+            ["Grey Heron", "May"],
+            ["Little Owl", "June"],
+        ];
+        for data in [true, false] {
+            assert_eq!(kinds(&contents, data), Some(vec![pb::TableKind::Contents]));
+        }
+        assert_eq!(kinds(&observers, true), Some(vec![pb::TableKind::Data]));
+        assert_eq!(kinds(&observers, false), None);
     }
 
     /// A vertical rule at `x` from `bottom` up to `top`.
@@ -507,6 +656,86 @@ mod tests {
         assert!(bbox.y > 430.0, "the extent stops at the grid: {bbox:?}");
     }
 
+    /// A grid of two columns that the page draws, its rows between the lines
+    /// `y`, with the runs it claims. The detector gives the middle of a row.
+    fn drawn(y: &[f32], cells: &[[&str; 2]], items: &[TextItem]) -> Table {
+        let middles = y.windows(2).map(|pair| (pair[0] + pair[1]) / 2.0);
+        let cells = cells.iter().map(|row| row.map(str::to_owned).to_vec());
+        Table {
+            edges: Some(TableEdges {
+                x: vec![80.0, 300.0, 520.0],
+                y: y.to_vec(),
+            }),
+            ..Table::new(
+                vec![190.0, 410.0],
+                middles.collect(),
+                cells.collect(),
+                (0..items.len()).collect(),
+            )
+        }
+    }
+
+    #[test]
+    fn a_drawn_grid_has_the_cells_the_page_draws() {
+        let items = [placed("a", 90.0, 640.0), placed("d", 310.0, 610.0)];
+        let table = drawn(&[660.0, 630.0, 540.0], &[["a", ""], ["", "d"]], &items);
+        let region = region(&table, &items, false);
+        let boxes: Vec<[f64; 4]> = region
+            .rows
+            .iter()
+            .flat_map(|row| &row.boxes)
+            .map(|cell| [cell.x, cell.y, cell.width, cell.height])
+            .collect();
+        assert_eq!(
+            boxes,
+            [
+                [80.0, 630.0, 220.0, 30.0],
+                [300.0, 630.0, 220.0, 30.0],
+                [80.0, 540.0, 220.0, 90.0],
+                [300.0, 540.0, 220.0, 90.0],
+            ],
+            "an empty cell has its box as well"
+        );
+        assert_eq!(region.column_boundaries, [80.0, 300.0, 520.0]);
+        assert_eq!(region.row_boundaries, [630.0, 540.0]);
+        let bbox = region.bbox.expect("an extent");
+        assert_eq!([bbox.y, bbox.height], [610.0, 40.0], "that of the text");
+    }
+
+    #[test]
+    fn a_trimmed_grid_keeps_the_lines_and_the_runs_of_its_rows() {
+        // The rows are higher than their text: it stands at the top of one
+        // and at the bottom of the other, away from the middle of both.
+        let grid = [
+            placed("Field", 90.0, 607.0),
+            placed("Value", 310.0, 607.0),
+            placed("Request number", 90.0, 445.0),
+            placed("EQ-2024-0117", 310.0, 445.0),
+        ];
+        let cells = [["Field", "Value"], ["Request number", "EQ-2024-0117"]];
+        let ruled = [
+            vertical(80.0, 440.0, 620.0),
+            vertical(300.0, 440.0, 620.0),
+            vertical(520.0, 440.0, 620.0),
+        ];
+        let cells_left = cells.map(|row| row.map(str::to_owned).to_vec());
+        let trimmed = |y: &[f32], cells: &[[&str; 2]], stray: TextItem| {
+            let items: Vec<TextItem> = grid.iter().cloned().chain([stray]).collect();
+            let mut table = drawn(y, cells, &items);
+            trim_rows_outside_the_rules(&mut table, &items, &ruled, 1);
+            assert_eq!(table.item_indices, [0, 1, 2, 3], "the text of the grid");
+            assert_eq!(table.cells, cells_left);
+            assert_eq!(table.rows, [590.0, 500.0]);
+            assert_eq!(table.edges.expect("its lines").y, [620.0, 560.0, 440.0]);
+        };
+        let above = [["Complete every field.", ""], cells[0], cells[1]];
+        let stray = placed("Complete every field.", 90.0, 652.0);
+        trimmed(&[680.0, 620.0, 560.0, 440.0], &above, stray);
+        let below = [cells[0], cells[1], ["Signature: ____", ""]];
+        let stray = placed("Signature: ____", 90.0, 400.0);
+        trimmed(&[620.0, 560.0, 440.0, 380.0], &below, stray);
+    }
+
     /// A horizontal rule at `y` from `left` to `right`.
     fn horizontal(y: f32, left: f32, right: f32) -> PdfLine {
         PdfLine {
@@ -516,6 +745,31 @@ mod tests {
             y2: y,
             page: 1,
         }
+    }
+
+    #[test]
+    fn a_heading_that_lost_all_of_its_rows_is_no_table() {
+        // The marks under a chart stand in columns over two notes, and the
+        // line between its halves ends beside them.
+        let set = |text: &str, x: f32, y: f32, width: f32, font_size: f32| TextItem {
+            width,
+            font_size,
+            ..placed(text, x, y)
+        };
+        let body = "Most of the text of this page is larger than that. ".repeat(3);
+        let mut items = vec![
+            set("Base: all who answered", 71.0, 436.0, 159.0, 7.0),
+            set("Group one: 302, 300, 300", 71.0, 420.0, 277.0, 7.0),
+            set(&body, 71.0, 380.0, 420.0, 11.0),
+        ];
+        for x in [273.0, 320.0, 368.0] {
+            items.push(set("PIMS", x + 6.0, 469.5, 24.0, 8.65));
+            items.push(set("12-15 FU", x, 459.0, 34.0, 8.65));
+        }
+        let found = |lines: &[PdfLine]| page_tables(1, &items, &[], lines, false, false, true);
+        let rows = |tables: pb::PageTables| tables.tables[0].rows.len();
+        assert_eq!(found(&[]).map(rows), Some(3), "the text alone");
+        assert_eq!(found(&[vertical(246.0, 454.0, 715.0)]), None);
     }
 
     #[test]
@@ -537,7 +791,8 @@ mod tests {
             horizontal(170.0, 30.0, 630.0),
             vertical(330.0, 168.0, 362.0),
         ];
-        let tables = page_tables(1, &items, &[], &lines, false).expect("the grid is detected");
+        let tables =
+            page_tables(1, &items, &[], &lines, false, false, true).expect("the grid is detected");
         let rows: Vec<&[String]> = tables.tables[0]
             .rows
             .iter()
@@ -545,5 +800,18 @@ mod tests {
             .collect();
         assert_eq!(rows.len(), 3, "{rows:?}");
         assert_eq!(rows[0], ["", "Value"], "the header is the first row");
+        let boxes = |row: usize| -> Vec<[f64; 4]> {
+            let boxes = tables.tables[0].rows[row].boxes.iter();
+            boxes.map(|b| [b.x, b.y, b.width, b.height]).collect()
+        };
+        assert_eq!(
+            boxes(0),
+            [[30.0, 360.0, 300.0, 25.0], [330.0, 360.0, 300.0, 25.0]],
+            "no rule above it: it is as high as its text"
+        );
+        assert_eq!(
+            boxes(1),
+            [[30.0, 275.0, 300.0, 85.0], [330.0, 275.0, 300.0, 85.0]]
+        );
     }
 }

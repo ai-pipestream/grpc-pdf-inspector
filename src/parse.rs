@@ -82,7 +82,8 @@ use crate::metrics::Metrics;
 use crate::proto::v1 as pb;
 use crate::spans;
 use crate::structure;
-use crate::table_evidence;
+use crate::table_evidence::TooCrowded;
+use crate::table_pages::TablePages;
 use crate::tables;
 use crate::wire::{layout_proto, ocr_reason, ocr_recommendation_reason, pdf_type, walk_truncation};
 
@@ -662,25 +663,15 @@ fn parse(
             // Which pages look like they hold a table, before any of them is
             // rendered: a caller that reads those pages some other way can
             // start on them now.
+            let mut table_pages = TablePages::new(&frames, &rects, &lines);
             if options.report_table_pages {
                 let mut named = pb::TablePages::default();
                 for page_no in selection.pages(detected.page_count) {
                     check(guard)?;
-                    let (width, height) = frames
-                        .get(&page_no)
-                        .map_or((612.0, 792.0), crate::frame::PageFrame::layout_size);
-                    let judged = table_evidence::holds_table(&table_evidence::Page {
-                        page_no,
-                        items: of_page(&by_page, page_no),
-                        rects: of_page(&rects, page_no),
-                        lines: of_page(&lines, page_no),
-                        width,
-                        height,
-                    });
-                    match judged {
+                    match table_pages.judge(page_no, of_page(&by_page, page_no)) {
                         Ok(true) => named.pages.push(page_no),
                         Ok(false) => {}
-                        Err(table_evidence::TooCrowded) => named.not_judged.push(page_no),
+                        Err(TooCrowded) => named.not_judged.push(page_no),
                     }
                 }
                 events.send(pb::parse_pdf_response::Event::TablePages(named))?;
@@ -711,6 +702,7 @@ fn parse(
                 check(guard)?;
                 let page_items = by_page.remove(&page_no).unwrap_or_default();
                 let frame = frames.get(&page_no);
+                let data_tables = table_pages.may_hold_data(page_no, &page_items);
 
                 // A page that drew a picture and no text at all is a scan,
                 // or a page whose words are in a figure, and it needs OCR
@@ -745,6 +737,8 @@ fn parse(
                     of_page(&rects, page_no),
                     of_page(&lines, page_no),
                     rotated_pages.contains(&page_no),
+                    downward_pages.contains(&page_no),
+                    data_tables,
                 );
                 if page_tables.as_ref().is_some_and(tables::has_data_table) {
                     pages_with_tables.push(page_no);
@@ -833,14 +827,18 @@ fn parse(
                     .collect();
 
                 // Rendered with the page's own `*`, `#`, backtick and `<`
-                // characters told apart from the markup written around
-                // them. The renderer is the only place that knows which is
-                // which, and the fold reads structure out of this string.
+                // characters told apart from the markup around them, which
+                // only the renderer can do, and with the page's rectangles:
+                // the fold reads its tables out of this string.
                 let rendered =
                     pdf_inspector::to_marked_markdown_from_items_with_rects_and_page_count(
                         page_items,
-                        MarkdownOptions::default(),
-                        &[],
+                        MarkdownOptions {
+                            data_tables,
+                            rects_only_for_tables: true,
+                            ..MarkdownOptions::default()
+                        },
+                        of_page(&rects, page_no),
                         detected.page_count,
                     );
                 let (markdown, literal_offsets) = trimmed(rendered);

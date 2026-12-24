@@ -334,19 +334,17 @@ pub(crate) fn find_column_index(columns: &[f32], x: f32) -> Option<usize> {
         .map(|(idx, _)| idx)
 }
 
-/// Find which row index a Y position belongs to
+/// Find which row index a Y position belongs to. The rows go from the top down.
 pub(crate) fn find_row_index(rows: &[f32], y: f32) -> Option<usize> {
     let threshold = 15.0;
-    rows.iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| {
-            (y - *a)
-                .abs()
-                .partial_cmp(&(y - *b).abs())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .filter(|(_, row_y)| (y - *row_y).abs() < threshold)
-        .map(|(idx, _)| idx)
+    let off = |row: &usize| (y - rows[*row]).abs();
+    // The nearest is the last one above or the first one below, and the first
+    // of those that are at the same place.
+    let below = rows.partition_point(|&row| row >= y);
+    let nearest = (below.saturating_sub(1)..rows.len().min(below + 1))
+        .min_by(|a, b| off(a).total_cmp(&off(b)))
+        .filter(|row| off(row) < threshold)?;
+    Some(rows.partition_point(|&row| row > rows[nearest]))
 }
 
 /// Join cell items with subscript/superscript-aware spacing
@@ -508,6 +506,7 @@ mod tests {
     use super::*;
     use crate::tables::TableKind;
     use crate::types::ItemType;
+    use std::cmp::Ordering;
 
     fn make_item(text: &str, x: f32, y: f32, font_size: f32) -> TextItem {
         TextItem { hull: None,
@@ -596,6 +595,31 @@ mod tests {
         let rows = vec![500.0];
         assert_eq!(find_row_index(&rows, 500.0), Some(0));
         assert_eq!(find_row_index(&rows, 510.0), Some(0));
+    }
+
+    #[test]
+    fn the_nearest_row_is_found_as_if_each_were_looked_at() {
+        let looked_at = |rows: &[f32], y: f32| {
+            let off = |row: &usize| (rows[*row] - y).abs();
+            let nearer = |a: &usize, b: &usize| off(a).partial_cmp(&off(b)).unwrap_or(Ordering::Equal);
+            (0..rows.len()).min_by(nearer).filter(|row| off(row) < 15.0)
+        };
+        let same = |rows: &[f32]| {
+            let steps = (0..=300).map(|step| 720.0 - 0.5 * step as f32);
+            for y in steps.chain([f32::INFINITY, f32::NEG_INFINITY, f32::NAN]) {
+                assert_eq!(find_row_index(rows, y), looked_at(rows, y), "{y} in {rows:?}");
+            }
+        };
+        same(&[]);
+        same(&[700.0, 690.0, 680.5, 640.0, 636.0, 600.0]);
+        same(&[700.0, 700.0, 690.0, 690.0, 690.0, 640.0, 640.0]);
+        // As the rows of a page are found, whatever stands on it.
+        let odd = [f32::NAN, -f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, 1e9, 700.0];
+        for odd in (0..1 << odd.len()).map(|which| odd.iter().enumerate().filter(move |(at, _)| which >> at & 1 == 1)) {
+            let places = odd.map(|(_, y)| *y).chain([700.0, 688.0, 688.5, 640.0]);
+            let items: Vec<TextItem> = places.map(|y| make_item("x", 72.0, y, 10.0)).collect();
+            same(&find_row_boundaries(&items.iter().enumerate().collect::<Vec<_>>()));
+        }
     }
 
     // --- find_column_boundaries ---
@@ -774,7 +798,7 @@ mod tests {
             make_item("A", 100.0, 500.0, 8.0),     // small font, in table
             make_item("B", 200.0, 500.0, 8.0),
         ];
-        let mut table = Table {
+        let mut table = Table { edges: None,
             columns: vec![100.0, 200.0],
             rows: vec![500.0, 480.0],
             cells: vec![vec!["A".into(), "B".into()], vec!["C".into(), "D".into()]],
@@ -793,7 +817,7 @@ mod tests {
             make_item("A", 100.0, 500.0, 8.0),
             make_item("B", 200.0, 500.0, 8.0),
         ];
-        let mut table = Table {
+        let mut table = Table { edges: None,
             columns: vec![100.0, 200.0],
             rows: vec![500.0],
             cells: vec![vec!["A".into(), "B".into()]],
@@ -818,7 +842,7 @@ mod tests {
             make_item("A", 100.0, 500.0, 8.0),
             make_item("B", 200.0, 500.0, 8.0),
         ];
-        let mut table = Table {
+        let mut table = Table { edges: None,
             columns: vec![100.0, 200.0],
             rows: vec![500.0, 480.0],
             cells: vec![vec!["A".into(), "B".into()], vec!["C".into(), "D".into()]],
@@ -839,7 +863,7 @@ mod tests {
             make_item("A", 100.0, 500.0, 8.0),
             make_item("B", 200.0, 500.0, 8.0),
         ];
-        let mut table = Table {
+        let mut table = Table { edges: None,
             columns: vec![100.0, 200.0],
             rows: vec![500.0, 480.0],
             cells: vec![vec!["A".into(), "B".into()], vec!["C".into(), "D".into()]],
@@ -860,7 +884,7 @@ mod tests {
             make_item("A", 100.0, 500.0, 8.0),
             make_item("B", 200.0, 500.0, 8.0),
         ];
-        let mut table = Table {
+        let mut table = Table { edges: None,
             columns: vec![100.0, 200.0],
             rows: vec![500.0],
             cells: vec![vec!["A".into(), "B".into()]],
@@ -876,7 +900,7 @@ mod tests {
     #[test]
     fn test_recover_header_row_empty_table() {
         let all_items = vec![make_item("Col1", 100.0, 520.0, 12.0)];
-        let mut table = Table {
+        let mut table = Table { edges: None,
             columns: vec![],
             rows: vec![],
             cells: vec![],

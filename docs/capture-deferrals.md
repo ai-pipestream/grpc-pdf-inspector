@@ -498,6 +498,98 @@ runs to the next (about 7,700 runs, a table that came out as one paragraph,
   the modules' own go 50,000 levels and 100,000 runs deep on a stack of 128
   KB, and hold `page_tree` against lopdf on 3,000 made-up page trees.
 
+**Tables where there are tables (2026-12-24).** A Document is read out of the
+markdown of its pages, and that was rendered without the rectangles the page
+draws. A table whose cells are drawn as boxes was a grid on the wire and prose
+in the Document. On the other side text that only stands in rows and columns
+was cut into cells: people named side by side, prose beside its headings, a
+list with its markers. The renderer is given the rectangles now, and data is
+looked for only on the pages that look like they hold a table.
+
+- *Patch* `e0748c2`: `src/tables/detect_rects/bars.rs`. The rectangles of one
+  breadth are gone through once to tell the bars of a chart from the cells of
+  a table. A sheet of 300 rows and 300 columns took 20 seconds to parse and
+  takes 2.
+- *Patch* `5c9b310`: `src/tables/detect_rects/highlight.rs`. The rectangles
+  behind the shaded rows of a table are a grid of their own, which took those
+  rows out of the table around them. They are no table now when the text goes
+  on outside of them in the same columns.
+- *Patch* `2a1712a`: `src/tables/detect_rects.rs`. Rectangles that are in one
+  cluster already are not compared again in every square of the page they
+  share. The slowest of 2,600 real pages went from 267 milliseconds to 72.
+- *Patch* `bbfa3f9`: `src/tables/detect_rects/crossed.rs`. Rectangles make no
+  table when lines of text go across their columns.
+- *Patch* `01f377d`: `src/markdown/mod.rs`. A caller can leave the tables of
+  data out.
+- *Patch* `a586552`: `src/tables/detect_rects/highlight.rs`. The renderer hands
+  over the text of all pages at once, and rows of another page in the same
+  columns could make a table vanish. Only the rows of its own page count now.
+- *Patch* `2c7762b`: `src/tables/table.rs` and
+  `src/tables/detect_rects/cell_lines.rs`. A table says between which lines its
+  cells lie, wherever boxes or rules show them.
+- *Patch* `0155d49`: `src/markdown/mod.rs`. A caller can keep the rectangles to
+  the tables they draw. They are also a sign of a chart, of two columns and
+  against a table without rules, and none of that ran for this service before.
+  One use stays: a page is not cut in two through a table that they draw a part
+  of.
+- *Patch* `715b3af`: `src/markdown/mod.rs`. Such a caller gets no grid of a
+  calendar, which has a column for each edge of a box: a chart of eight stacked
+  bars came out as a table of 80 columns.
+- *Patch* `f4d8822`: `src/tables/detect_rects.rs`. Rectangles that make no table
+  are a hint where to look for one. Hints that share rows are one place now, so
+  a table whose columns are boxed is found once and not once for each column.
+- *Patch* `4c12c98` says beside the check of `bbfa3f9` what it gets wrong.
+- *Patches* `382840f`, `b85c16e` and `bf367cb`: `src/markdown/baselines.rs` and
+  `src/tables/grid.rs`. The row of a run is looked up. All of them were gone
+  through for every run, which was half of the time of a page of 100,000 boxes.
+- *Service*: `src/parse.rs` hands the rectangles over, for the tables alone, and
+  `src/tables.rs` looks for tables set by alignment beside those drawn as
+  boxes, as the renderer does, so that both have a grid. `src/table_pages.rs`
+  asks the evidence behind the `table_pages` event, once for each page, whether
+  data is looked for. A page that is too crowded to judge is searched as
+  before. `src/frame/tables.rs` makes the box of a cell from the lines around
+  it, on the event and in the Document. Where text reads down the sheet a run
+  starts at its right end in the crate's frame, so `src/tables.rs` looks for its
+  cell from its other end. A document opened with a password is rendered whole
+  by the crate, as before.
+- *Measured*: on the 503 pages with tables of ParseBench the score of the
+  tables in the Document goes from 25.1 to 30.8 of 100, and 93 pages have none
+  instead of 181. On 96 research papers the content of the tables scores 0.472
+  instead of 0.467, and 6,173 words of the text lie inside a table of the
+  Document instead of 7,191. Of 4,999 labelled pages of DocLayNet, 1,569 look
+  like they hold a table. There 759 of the labelled tables are found instead of
+  646, of 1,727 found instead of 1,564. On the other 3,430 no table is found any
+  more; of the 423 before, 26 were one. Of the cells of ParseBench that have
+  their words in the Document, 36,299 have them inside of their box instead of
+  28,441, and 805 outside of it instead of 3,598. The papers, ParseBench and
+  2,000 of the labelled pages take 18.0 s of CPU time instead of 18.8 s. For
+  the papers alone three builds of this code took 1, 2 and 5 per cent more than
+  before, so a difference of that size is the compiler's.
+- *Not solved*: a table can be in a Document twice, as a grid and as lines of
+  another table, 10 times in the 621 tables of ParseBench. It could before, 12
+  times in 485. Fifteen of its 503 pages are taken for pages without a table.
+  Three of them had one in the Document before, and it is text now; two more had
+  one on the `tables` event alone. A table with three lines in a cell over
+  several columns is taken for boxes around text: 8 of the labelled tables of
+  DocLayNet are not on the `tables` event for that, and 10 pages of ParseBench
+  have no table there any more. That a page is not cut in two through a table
+  with boxes changes the Document of 11 pages of ParseBench, some for the
+  better. On three of them most tables of before are gone: pages 3 and 1209 of
+  `SERFF_TX_random_pages 1` and page 2861 of `SERFF_CA_random_pages 1`, where
+  the boxes of a title or of one large grid reach over tables that stand side by
+  side.
+- *Tests*: `tests/tables.rs`, a table drawn as boxes, one set by alignment
+  under it, and one with shaded rows; `tests/drawn_tables.rs`, the words of
+  every cell inside its box, also where the text reads down the sheet, a table
+  whose columns are shaded one by one, and what six small boxes, shades that
+  look like a chart, a chart of stacked bars and a row of squares over two
+  columns of text leave alone; `tests/table_pages.rs`, people side by side, and
+  a table on a page too crowded to judge; the crate's
+  `bars`, `highlight`, `crossed`, `cell_lines` and `baselines` modules, the
+  look-up of a row against looking at every one, its clusters against comparing
+  every pair, and its renderer without tables of data and with the rectangles
+  for tables alone.
+
 ### What the patches did not change
 
 The FULL layout verdict and the per-page OCR reasons are computed from the
@@ -582,12 +674,11 @@ the one to be careful with.
   so it reads as invisible. Its text and its box are still exactly what the
   page drew, and over-reporting is the safe direction for a field whose
   purpose is that nothing hides.
-- **What a table's column boundaries mean.** They are the detector's own
-  numbers and the three detectors do not agree: a ruled table reports the
-  rules, so a two-column grid has three boundaries, while a table found
-  from alignment reports where each column's text starts. `TableRegion.bbox`
-  is measured from the runs either way, so the table's own edges are exact
-  in both cases.
+- **What a table's column boundaries mean.** That depends on how the table was
+  found: one drawn with rules or boxes reports the lines, so a two-column grid
+  has three boundaries, while one found from alignment reports where each
+  column's text starts. The box of a cell says where it is in both cases, and
+  `TableRegion.bbox` is measured from the runs.
 - **Table headers.** The detector reports no header row. The first row of a
   data table is marked `column_header` because that is the convention the
   crate's own markdown renderer follows when it prints the grid; a table of

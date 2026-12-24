@@ -283,6 +283,79 @@ reasons in `docs/capture-deferrals.md`.
   the gaps is now added up in one pass, and so is how much lies over each
   bin of the histogram. The columns found are the same.
 
+- **The bars of a chart are looked for once per breadth**
+  (`src/tables/detect_rects/bars.rs`, out of `src/tables/detect_rects.rs`).
+  Whether a cluster of rectangles is a bar chart was asked of every rectangle
+  in it, each time against all the others, and the cells of a large sheet are
+  such a cluster: one of 300 rows and 300 columns took twenty seconds. The
+  rectangles of one breadth are gone through once now, and a cluster that
+  needs more than four million looks is taken for no chart. That is 25 times
+  what any cluster on 35,000 real pages needed, and the answers there are the
+  same.
+- **Shaded rows are not a table of their own**
+  (`src/tables/detect_rects/highlight.rs`, `src/tables/detect_rects.rs`,
+  `src/markdown/mod.rs`). A table that shades some of its rows often draws a
+  rectangle behind each of their cells. Those are a grid, so the shaded rows
+  came out as a small table, and the table around them lost them. Rectangles
+  make no table now, and are no hint where to look for one, when the text goes
+  on outside of them in the same columns: at least three of them, for at
+  least three rows and half as many as the rectangles have. A page is not cut
+  into two halves through such a table either. The renderer hands over the text
+  of all pages at once, and only the rows of the table's own page count.
+- **Rectangles of one cluster are not compared again**
+  (`src/tables/detect_rects.rs`). Clusters are found by comparing the
+  rectangles that share a square of the page, pair by pair, so a stack of
+  large ones was compared again in every square it covers. That took up to 45
+  milliseconds, and the clusters of a page are asked for several times. A
+  square whose rectangles are in one cluster already is passed over now. The
+  clusters are the same.
+
+- **A grid that lines of text go across is no table**
+  (`src/tables/detect_rects/crossed.rs`,
+  `src/tables/detect_rects/highlight.rs`). Boxes around paragraphs, a frame
+  in a frame and the bands of colour behind a page make a grid as well, and
+  the text in it came out in pieces, or a whole page in one cell. Rectangles
+  make no table now when three lines, one under the other, go across the
+  middles of the same two columns and leave no gap between them that all three
+  have. The words of a heading over several columns are one line or two, and
+  short cells that stand as close as words leave the same gap in every row.
+  A cell of three lines over several columns looks the same as a paragraph, so
+  its table is left out as well.
+- **Tables of data can be left out** (`src/markdown/mod.rs`).
+  `MarkdownOptions` has a field `data_tables`, on by default. Without it only
+  a table of contents is a table to the renderer, and text that stands in rows
+  and columns stays text. The eight places that took a table out of the text
+  are one now, `TableDetectionOutput::record`.
+- **Rectangles can be kept to the tables** (`src/markdown/mod.rs`). They do
+  more in the renderer than draw tables: six of them anywhere on a page are a
+  sign that text in columns is no table, a cluster of them can pass for a
+  chart, whose text is kept out of tables, sixty can cut the page in two, and
+  the bars of a chart can pass for the days of a calendar, one column for each
+  edge. `MarkdownOptions` has a field `rects_only_for_tables`, off by default.
+  With it they are looked at for the tables they draw, and to keep a page from
+  being cut in two through a table that they draw a part of.
+- **A table says where its lines are** (`src/tables/table.rs`,
+  `src/tables/detect_rects/cell_lines.rs`, `src/tables/detect_rects.rs`,
+  `src/tables/detect_lines.rs`). `Table.columns` and `Table.rows` are the
+  middles of the cells, the sides of them or the places of their text, one way
+  in each detector, so nobody could tell where a cell is. `Table` has a field
+  `edges` with the lines on both sides of every column and row, wherever boxes
+  or rules show them. Where the boxes show the rows alone, a line between two
+  columns is in the middle of the room their text leaves. `Table` moved into a
+  file of its own.
+- **A table is looked for once where its columns are boxed**
+  (`src/tables/detect_rects.rs`, `src/markdown/mod.rs`). Rectangles that make
+  no table are a hint where to look for one, and the renderer looked at each
+  hint by itself. The columns of a table that are drawn as a box each name the
+  same rows, so it found the same table once for every column. Hints that share
+  rows are one place now.
+- **The row of a run is looked up** (`src/markdown/baselines.rs`,
+  `src/tables/grid.rs`). Whether a cut between two columns goes through a table
+  was asked by comparing each run with every row found so far, and each row
+  with every run of the page. The rows of a table without boxes were gone
+  through for every run as well. On a page of 100,000 boxes and on one of 8,000
+  rows half of the time went there. The answers are the same.
+
 ## How the patches are kept auditable
 
 The copy landed in its own commit, with the tree building and testing

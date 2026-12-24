@@ -895,7 +895,7 @@ mod tests {
 
     #[test]
     fn test_table_to_markdown_basic() {
-        let table = Table {
+        let table = Table { edges: None,
             columns: vec![100.0, 200.0],
             rows: vec![500.0, 480.0, 460.0],
             cells: vec![
@@ -915,7 +915,7 @@ mod tests {
 
     #[test]
     fn test_table_to_markdown_single_row() {
-        let table = Table {
+        let table = Table { edges: None,
             columns: vec![100.0],
             rows: vec![500.0],
             cells: vec![vec!["Only".into(), "Row".into()]],
@@ -929,7 +929,7 @@ mod tests {
 
     #[test]
     fn complete_data_table_requires_header_body_and_two_columns() {
-        let complete = Table {
+        let complete = Table { edges: None,
             columns: vec![100.0, 200.0, 300.0],
             rows: vec![500.0, 480.0, 460.0],
             cells: vec![
@@ -952,7 +952,7 @@ mod tests {
 
     #[test]
     fn test_table_to_markdown_empty_table() {
-        let table = Table {
+        let table = Table { edges: None,
             columns: vec![],
             rows: vec![],
             cells: vec![],
@@ -964,7 +964,7 @@ mod tests {
 
     #[test]
     fn test_table_to_markdown_footnotes_appended() {
-        let table = Table {
+        let table = Table { edges: None,
             columns: vec![100.0, 200.0],
             rows: vec![500.0, 480.0, 460.0],
             cells: vec![
@@ -981,7 +981,7 @@ mod tests {
 
     #[test]
     fn test_table_to_markdown_unicode_content() {
-        let table = Table {
+        let table = Table { edges: None,
             columns: vec![100.0, 200.0],
             rows: vec![500.0, 480.0],
             cells: vec![
@@ -998,7 +998,7 @@ mod tests {
 
     #[test]
     fn test_table_to_markdown_empty_first_row() {
-        let table = Table {
+        let table = Table { edges: None,
             columns: vec![100.0],
             rows: vec![500.0],
             cells: vec![vec![]],

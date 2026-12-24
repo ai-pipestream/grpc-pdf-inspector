@@ -10,6 +10,7 @@ mod financial;
 mod format;
 mod grid;
 pub mod structured;
+mod table;
 
 pub use detect_heuristic::detect_tables;
 pub(crate) use detect_heuristic::{
@@ -20,6 +21,7 @@ pub(crate) use detect_lines::{
     detect_dense_line_chart_regions, detect_vector_grid_tables_from_lines,
 };
 pub(crate) use detect_rects::cluster_rects;
+pub(crate) use detect_rects::rows_of_hints;
 pub use detect_rects::{detect_chart_regions, detect_tables_from_rects, RectHintRegion};
 pub use detect_struct::detect_tables_from_struct_tree;
 #[cfg(any(test, feature = "ocr"))]
@@ -27,6 +29,7 @@ pub use detect_struct::detect_tables_from_struct_tree;
 pub(crate) use format::is_complete_data_table;
 pub use format::table_to_markdown;
 pub use structured::{cells_to_markdown, StructuredCell};
+pub use table::{Table, TableEdges, TableKind};
 
 use crate::types::TextItem;
 
@@ -1427,59 +1430,6 @@ fn is_superscript_marker_cell(value: &str) -> bool {
             .all(|ch| matches!(ch, '*' | '#' | 'o' | 'O' | '°' | 'º' | '†' | '‡'))
 }
 
-/// What kind of structure a detected `Table` represents. Classification is
-/// computed once at construction so consumers don't have to re-analyze the
-/// cells (and stay consistent across detection backends).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TableKind {
-    /// A real data table — renders as markdown table syntax.
-    #[default]
-    Data,
-    /// A table of contents — renders as a flat list with tab-aligned page
-    /// numbers via `format_toc_as_list`. Detected through the table pipeline
-    /// because TOCs share row/column structure with tables, but they are not
-    /// data tables and shouldn't appear in `pages_with_tables` etc.
-    Toc,
-}
-
-/// A detected table.
-#[derive(Debug, Clone)]
-pub struct Table {
-    /// Column boundaries (x positions)
-    pub columns: Vec<f32>,
-    /// Row boundaries (y positions, descending order)
-    pub rows: Vec<f32>,
-    /// Cell contents indexed by (row, col)
-    pub cells: Vec<Vec<String>>,
-    /// Items that belong to this table
-    pub item_indices: Vec<usize>,
-    /// Data table vs TOC. Set by `Table::new` from `cells`.
-    pub kind: TableKind,
-}
-
-impl Table {
-    /// Build a table and classify it (data vs TOC) from its cells.
-    pub fn new(
-        columns: Vec<f32>,
-        rows: Vec<f32>,
-        cells: Vec<Vec<String>>,
-        item_indices: Vec<usize>,
-    ) -> Self {
-        let kind = if is_table_of_contents(&cells) {
-            TableKind::Toc
-        } else {
-            TableKind::Data
-        };
-        Self {
-            columns,
-            rows,
-            cells,
-            item_indices,
-            kind,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1558,7 +1508,7 @@ mod tests {
 
     #[test]
     fn test_table_to_markdown() {
-        let table = Table {
+        let table = Table { edges: None,
             columns: vec![100.0, 200.0],
             rows: vec![500.0, 480.0],
             cells: vec![
@@ -2331,7 +2281,7 @@ mod tests {
         // Simulate a table with section sub-headers (like month names) that have
         // an empty first column and short text in a single other column.
         // These should NOT be merged into the previous row as continuation text.
-        let table = Table {
+        let table = Table { edges: None,
             columns: vec![50.0, 150.0, 300.0, 450.0],
             rows: vec![500.0, 480.0, 460.0, 440.0, 420.0, 400.0],
             cells: vec![

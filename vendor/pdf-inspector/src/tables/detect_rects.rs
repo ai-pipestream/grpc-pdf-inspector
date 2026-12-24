@@ -8,6 +8,13 @@ use crate::types::{PdfRect, TextItem};
 
 use super::Table;
 
+mod bars;
+mod cell_lines;
+mod crossed;
+pub(crate) mod highlight;
+
+use bars::has_chart_bar_signature;
+
 const DOMINANT_PAGE_BACKGROUND_MIN_REPETITIONS: usize = 8;
 const COMPETING_TABLE_MIN_ROWS: usize = 8;
 
@@ -34,11 +41,12 @@ impl UnionFind {
         self.parent[x]
     }
 
-    fn union(&mut self, a: usize, b: usize) {
+    /// Whether the two were in components of their own before.
+    fn union(&mut self, a: usize, b: usize) -> bool {
         let ra = self.find(a);
         let rb = self.find(b);
         if ra == rb {
-            return;
+            return false;
         }
         let new_size = self.size[ra] + self.size[rb];
         if self.rank[ra] < self.rank[rb] {
@@ -52,11 +60,24 @@ impl UnionFind {
             self.size[ra] = new_size;
             self.rank[ra] += 1;
         }
+        true
     }
 
-    fn component_size(&mut self, x: usize) -> usize {
-        let root = self.find(x);
-        self.size[root]
+    /// Whether `x` is in a component of [`MAX_CLUSTER_RECTS`] or more.
+    fn is_oversized(&mut self, x: usize) -> bool {
+        self.parent.len() >= MAX_CLUSTER_RECTS && {
+            let root = self.find(x);
+            self.size[root] >= MAX_CLUSTER_RECTS
+        }
+    }
+
+    /// From which place in `bucket` on all are in one component.
+    fn joined_from(&mut self, bucket: &[usize]) -> usize {
+        let Some(root) = bucket.last().map(|&last| self.find(last)) else {
+            return 0;
+        };
+        let other = bucket.iter().rposition(|&index| self.find(index) != root);
+        other.map_or(0, |place| place + 1)
     }
 }
 
@@ -100,27 +121,35 @@ fn union_bucket_pairs(
     bucket: &[usize],
     tolerance: f32,
 ) {
-    let m = bucket.len();
     let mut pairs = 0usize;
-    'cell: for a in 0..m {
+    // Rects that are in one component already have nothing to add to it. All
+    // of a stack are after its first row, and in every other cell they cover.
+    let mut joined = uf.joined_from(bucket);
+    let mut a = 0;
+    'cell: while a < joined {
         let i = bucket[a];
-        if uf.component_size(i) >= MAX_CLUSTER_RECTS {
+        a += 1;
+        if uf.is_oversized(i) {
             continue;
         }
-        for &j in &bucket[a + 1..] {
+        let mut merged = false;
+        for &j in &bucket[a..] {
             if pairs >= MAX_CLUSTER_PAIRS_PER_CELL {
                 break 'cell;
             }
-            if uf.component_size(j) >= MAX_CLUSTER_RECTS {
+            if uf.is_oversized(j) {
                 continue;
             }
             pairs += 1;
             if rects_overlap(&rects[i], &rects[j], tolerance) {
-                uf.union(i, j);
-                if uf.component_size(i) >= MAX_CLUSTER_RECTS {
+                merged |= uf.union(i, j);
+                if uf.is_oversized(i) {
                     break;
                 }
             }
+        }
+        if merged {
+            joined = uf.joined_from(bucket);
         }
     }
 }
@@ -134,7 +163,7 @@ fn union_rect_against_bands(
     hi: i32,
     tolerance: f32,
 ) {
-    if uf.component_size(i) >= MAX_CLUSTER_RECTS {
+    if uf.is_oversized(i) {
         return;
     }
     let mut pairs = 0usize;
@@ -147,13 +176,13 @@ fn union_rect_against_bands(
             if pairs >= MAX_CLUSTER_PAIRS_PER_CELL {
                 return;
             }
-            if i == j || uf.component_size(j) >= MAX_CLUSTER_RECTS {
+            if i == j || uf.is_oversized(j) {
                 continue;
             }
             pairs += 1;
             if rects_overlap(&rects[i], &rects[j], tolerance) {
                 uf.union(i, j);
-                if uf.component_size(i) >= MAX_CLUSTER_RECTS {
+                if uf.is_oversized(i) {
                     return;
                 }
             }
@@ -221,7 +250,7 @@ pub(crate) fn cluster_rects(
     // Oversized spans skip insert. Range-query occupied cells they cover so
     // later X-ranges are not starved and we do not scan unrelated rows.
     for &i in &large {
-        if uf.component_size(i) >= MAX_CLUSTER_RECTS {
+        if uf.is_oversized(i) {
             continue;
         }
         let (x, y, w, h) = rects[i];
@@ -241,22 +270,22 @@ pub(crate) fn cluster_rects(
                     if pairs >= MAX_CLUSTER_PAIRS_PER_CELL {
                         break;
                     }
-                    if uf.component_size(j) >= MAX_CLUSTER_RECTS {
+                    if uf.is_oversized(j) {
                         continue;
                     }
                     pairs += 1;
                     if rects_overlap(&rects[i], &rects[j], tolerance) {
                         uf.union(i, j);
-                        if uf.component_size(i) >= MAX_CLUSTER_RECTS {
+                        if uf.is_oversized(i) {
                             break;
                         }
                     }
                 }
-                if uf.component_size(i) >= MAX_CLUSTER_RECTS {
+                if uf.is_oversized(i) {
                     break;
                 }
             }
-            if uf.component_size(i) >= MAX_CLUSTER_RECTS {
+            if uf.is_oversized(i) {
                 break;
             }
         }
@@ -1009,7 +1038,7 @@ pub fn detect_tables_from_rects(
         }
     }
 
-    (tables, hint_regions)
+    highlight::without_false_tables(tables, hint_regions, items, page)
 }
 
 /// Merge nearby hint regions that share a Y band.
@@ -1249,7 +1278,12 @@ fn detect_stacked_box_table(
     );
     let columns = vec![boxes[0].0 + boxes[0].2 / 2.0];
     let rows: Vec<f32> = boxes.iter().map(|b| b.1 + b.3 / 2.0).collect();
-    Some(Table::new(columns, rows, cells, item_indices))
+    // Two boxes with a gap between them share it.
+    let mut y = vec![boxes[0].1 + boxes[0].3];
+    y.extend(boxes.windows(2).map(|pair| (pair[0].1 + pair[1].1 + pair[1].3) / 2.0));
+    y.push(boxes[boxes.len() - 1].1);
+    let x = vec![boxes[0].0, boxes[0].0 + boxes[0].2];
+    Some(Table::new(columns, rows, cells, item_indices).with_edges(x, y))
 }
 
 fn merge_overlapping_hints(mut hints: Vec<RectHintRegion>) -> Vec<RectHintRegion> {
@@ -1302,6 +1336,22 @@ fn merge_overlapping_hints(mut hints: Vec<RectHintRegion>) -> Vec<RectHintRegion
         }
     }
     hints
+}
+
+/// From where to where, up the page, the rows are that these regions name,
+/// from the top down. The regions of one table's columns name the same rows,
+/// and that is one place to look for it.
+pub(crate) fn rows_of_hints(hints: &[RectHintRegion]) -> Vec<(f32, f32)> {
+    let mut places: Vec<(f32, f32)> = hints.iter().map(|hint| (hint.y_bottom, hint.y_top)).collect();
+    places.sort_by(|a, b| b.1.total_cmp(&a.1));
+    places.dedup_by(|next, place| {
+        let is_shared = next.1 > place.0;
+        if is_shared {
+            place.0 = place.0.min(next.0);
+        }
+        is_shared
+    });
+    places
 }
 
 /// Extract a hint region from a rect cluster that failed grid validation.
@@ -1561,14 +1611,6 @@ fn try_build_grid(
         propagate_merged_cells(&mut cells, &col_edges, &row_edges, group_rects, skip_rects);
     }
 
-    // Compute column centers and row centers for the Table struct
-    let columns: Vec<f32> = (0..num_cols)
-        .map(|c| (col_edges[c] + col_edges[c + 1]) / 2.0)
-        .collect();
-    let rows: Vec<f32> = (0..num_rows)
-        .map(|r| (row_edges[r] + row_edges[r + 1]) / 2.0)
-        .collect();
-
     // Skip if no text was assigned
     if item_indices.is_empty() {
         debug!("  rejected: no text items assigned to grid");
@@ -1656,8 +1698,8 @@ fn try_build_grid(
         }
     }
     // Trim outer empty columns
-    let (columns, cells) = if first_col > 0 || last_col < num_cols - 1 {
-        let trimmed_cols: Vec<f32> = columns[first_col..=last_col].to_vec();
+    let (col_edges, cells) = if first_col > 0 || last_col < num_cols - 1 {
+        let trimmed_edges: Vec<f32> = col_edges[first_col..=last_col + 1].to_vec();
         let trimmed_cells: Vec<Vec<String>> = cells
             .iter()
             .map(|row| row[first_col..=last_col].to_vec())
@@ -1668,12 +1710,12 @@ fn try_build_grid(
             first_col,
             last_col
         );
-        (trimmed_cols, trimmed_cells)
+        (trimmed_edges, trimmed_cells)
     } else {
-        (columns, cells)
+        (col_edges, cells)
     };
 
-    GridResult::Ok(Table::new(columns, rows, cells, item_indices))
+    GridResult::Ok(Table::between(col_edges, row_edges, cells, item_indices))
 }
 
 /// Deduplicate nearby edge values within a tolerance, returning sorted unique edges.
@@ -1721,10 +1763,12 @@ pub(crate) fn assign_items_to_grid(
 
         // Find column: cx must be between col_edges[c] and col_edges[c+1]
         let col = (0..num_cols).find(|&c| cx >= col_edges[c] - 2.0 && cx <= col_edges[c + 1] + 2.0);
+        // Most of a page is in no column of a small table on it.
+        let Some(c) = col else { continue };
         // Find row: cy must be between row_edges[r+1] (bottom) and row_edges[r] (top)
         let row = (0..num_rows).find(|&r| cy >= row_edges[r + 1] - 2.0 && cy <= row_edges[r] + 2.0);
 
-        if let (Some(c), Some(r)) = (col, row) {
+        if let Some(r) = row {
             cell_items[r][c].push((idx, item));
             indices.push(idx);
         }
@@ -2123,13 +2167,6 @@ fn detect_row_stripe_table(
         return None;
     }
 
-    let column_centers: Vec<f32> = (0..num_cols)
-        .map(|c| (col_edges[c] + col_edges[c + 1]) / 2.0)
-        .collect();
-    let row_centers: Vec<f32> = (0..num_rows)
-        .map(|r| (row_edges[r] + row_edges[r + 1]) / 2.0)
-        .collect();
-
     debug!(
         "  row-stripe table accepted: {}x{}, {:.0}% density",
         num_rows,
@@ -2137,7 +2174,7 @@ fn detect_row_stripe_table(
         content_ratio * 100.0
     );
 
-    Some(Table::new(column_centers, row_centers, cells, item_indices))
+    Some(cell_lines::table_of_text_columns(items, col_edges, row_edges, cells, item_indices))
 }
 
 /// Detect a grid that swallowed body text instead of tabular data.
@@ -2537,115 +2574,6 @@ fn has_external_segmented_bar_labels(
     labeled_rows >= 2 && labeled_rows * 2 >= geometry.row_bands.len()
 }
 
-/// Recognize filled vertical or horizontal bars whose geometry and labels are
-/// data-driven rather than uniform table cells.
-fn has_chart_bar_signature(
-    items: &[TextItem],
-    group_rects: &[(f32, f32, f32, f32)],
-    page: u32,
-) -> bool {
-    let numeric_or_empty = |(rx, ry, rw, rh): (f32, f32, f32, f32)| {
-        let inside: Vec<&TextItem> = items
-            .iter()
-            .filter(|it| {
-                let cx = it.x + it.width / 2.0;
-                it.page == page && cx >= rx && cx <= rx + rw && it.y >= ry && it.y <= ry + rh
-            })
-            .collect();
-        // Any number of numeric data labels is chart-like; a single run of
-        // word text inside means a table cell.
-        inside.iter().all(|it| {
-            let t = it.text.trim();
-            let data = t
-                .chars()
-                .filter(|c| c.is_ascii_digit() || ",.%-".contains(*c))
-                .count();
-            t.is_empty() || data * 2 >= t.chars().count()
-        })
-    };
-
-    // Bars: the dominant equal-width family, arranged in >=2 spaced columns
-    // (inter-column gap >= half a bar width — table cell rects touch), with
-    // data-driven height variation (checkbox/cell grids are uniform).
-    // Mirrored predicate catches horizontal bar charts.
-    let bar_family = |pos: fn(&(f32, f32, f32, f32)) -> f32,
-                      breadth: fn(&(f32, f32, f32, f32)) -> f32,
-                      length: fn(&(f32, f32, f32, f32)) -> f32,
-                      along: fn(&(f32, f32, f32, f32)) -> f32| {
-        group_rects.iter().any(|anchor| {
-            let bw = breadth(anchor);
-            if bw <= 0.0 {
-                return false;
-            }
-            let family: Vec<&(f32, f32, f32, f32)> = group_rects
-                .iter()
-                .filter(|r| {
-                    (breadth(r) - bw).abs() <= (bw * 0.1).max(2.0)
-                        && length(r) > 0.0
-                        && length(r) < bw * 20.0
-                })
-                .collect();
-            if family.len() < 4 {
-                return false;
-            }
-            // Distinct positions along the axis (bar columns).
-            let mut positions: Vec<f32> = Vec::new();
-            for r in &family {
-                let p = pos(r);
-                if !positions.iter().any(|&q| (q - p).abs() <= 2.0) {
-                    positions.push(p);
-                }
-            }
-            if positions.len() < 2 {
-                return false;
-            }
-            positions.sort_by(|a, b| a.total_cmp(b));
-            let min_gap = positions
-                .windows(2)
-                .map(|w| w[1] - w[0] - bw)
-                .fold(f32::INFINITY, f32::min);
-            if min_gap < bw * 0.5 {
-                return false;
-            }
-            // Data-driven variation along the bar direction.
-            let len_min = family
-                .iter()
-                .map(|r| length(r))
-                .fold(f32::INFINITY, f32::min);
-            let len_max = family
-                .iter()
-                .map(|r| length(r))
-                .fold(f32::NEG_INFINITY, f32::max);
-            if len_max < len_min * 1.3 {
-                return false;
-            }
-            // Grid rows disguise as bars: a table's cell rects have same-y,
-            // same-height partners in other columns (uniform row heights).
-            // Chart segments start where the previous datum ended, so their
-            // extents rarely pair up across positions.
-            let matched = family
-                .iter()
-                .filter(|r| {
-                    family.iter().any(|s| {
-                        (pos(s) - pos(r)).abs() > 2.0
-                            && (along(s) - along(r)).abs() <= 3.0
-                            && (length(s) - length(r)).abs() <= 3.0
-                    })
-                })
-                .count();
-            if matched * 5 >= family.len() * 3 {
-                return false;
-            }
-            family.iter().filter(|r| numeric_or_empty(***r)).count() * 3 >= family.len() * 2
-        })
-    };
-
-    // vertical bars: position/breadth = x/width, length = height, along = y
-    bar_family(|r| r.0, |r| r.2, |r| r.3, |r| r.1)
-        // horizontal bars: position/breadth = y/height, length = width, along = x
-        || bar_family(|r| r.1, |r| r.3, |r| r.2, |r| r.0)
-}
-
 fn is_chart_bar_cluster(
     items: &[TextItem],
     group_rects: &[(f32, f32, f32, f32)],
@@ -2689,6 +2617,9 @@ fn detect_row_stripe_table_from_cell_rects(
 
     // If rect Y-edges are insufficient for row structure, use the rect
     // bounding box to scope items and derive rows from text Y-positions.
+    // Those have the baselines in their middle, so the letters themselves are
+    // in the same rows half a letter further up.
+    let mut lift = 0.0;
     let row_edges = if y_edges.len() >= 4 {
         let mut edges = y_edges;
         edges.sort_by(|a, b| b.total_cmp(a));
@@ -2726,6 +2657,7 @@ fn detect_row_stripe_table_from_cell_rects(
             hs.sort_by(|a, b| a.total_cmp(b));
             hs[hs.len() / 2]
         };
+        lift = median_h * 0.5;
         let mut ys: Vec<f32> = region_items.iter().map(|i| i.y).collect();
         ys.sort_by(|a, b| b.total_cmp(a));
         let mut edges = Vec::new();
@@ -3118,13 +3050,6 @@ fn detect_row_stripe_table_from_cell_rects(
         }
     }
 
-    let column_centers: Vec<f32> = (0..num_cols)
-        .map(|c| (col_edges[c] + col_edges[c + 1]) / 2.0)
-        .collect();
-    let row_centers: Vec<f32> = (0..num_rows)
-        .map(|r| (row_edges[r] + row_edges[r + 1]) / 2.0)
-        .collect();
-
     debug!(
         "  cell-rect table accepted: {}x{}, {:.0}% density",
         num_rows,
@@ -3132,7 +3057,12 @@ fn detect_row_stripe_table_from_cell_rects(
         non_empty_cells as f32 / total_cells * 100.0
     );
 
-    Some(Table::new(column_centers, row_centers, cells, item_indices))
+    let x = match columns_from_text {
+        true => cell_lines::beside_text(items, &col_edges, &item_indices),
+        false => col_edges.clone(),
+    };
+    let y = row_edges.iter().map(|line| line + lift).collect();
+    Some(Table::between(col_edges, row_edges, cells, item_indices).with_edges(x, y))
 }
 
 /// Merge wrapped description-line bands back into their visual data rows.
@@ -3431,13 +3361,6 @@ fn detect_merged_cluster_table(
         }
     }
 
-    let column_centers: Vec<f32> = (0..num_cols)
-        .map(|c| (col_edges[c] + col_edges[c + 1]) / 2.0)
-        .collect();
-    let row_centers: Vec<f32> = (0..num_rows)
-        .map(|r| (row_edges[r] + row_edges[r + 1]) / 2.0)
-        .collect();
-
     debug!(
         "  merged-cluster table accepted: {}x{}, {:.0}% density",
         num_rows,
@@ -3445,7 +3368,7 @@ fn detect_merged_cluster_table(
         content_ratio * 100.0
     );
 
-    Some(Table::new(column_centers, row_centers, cells, item_indices))
+    Some(cell_lines::table_of_text_columns(items, col_edges, row_edges, cells, item_indices))
 }
 
 /// Cluster text item X positions into column centers with a given minimum threshold.
@@ -4359,6 +4282,48 @@ mod tests {
     }
 
     #[test]
+    fn test_cluster_rects_are_what_every_pair_says() {
+        // Numbers that look random and are the same on every run.
+        let mut state = 7_u64;
+        let mut below = |limit: u64| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (state >> 33) % limit
+        };
+        for page in 0..300 {
+            let largest = [20, 90, 400][page % 3];
+            let rects: Vec<(f32, f32, f32, f32)> = (0..2 + below(100))
+                .map(|_| {
+                    let (x, y) = (below(600) as f32, below(800) as f32);
+                    (x, y, below(largest) as f32, below(largest) as f32)
+                })
+                .collect();
+            // Each rect gets the smallest number among those it overlaps,
+            // until none changes.
+            let mut numbers: Vec<usize> = (0..rects.len()).collect();
+            loop {
+                let before = numbers.clone();
+                for (a, b) in (0..rects.len()).flat_map(|a| (0..a).map(move |b| (a, b))) {
+                    if rects_overlap(&rects[a], &rects[b], 3.0) {
+                        let least = numbers[a].min(numbers[b]);
+                        (numbers[a], numbers[b]) = (least, least);
+                    }
+                }
+                if numbers == before {
+                    break;
+                }
+            }
+            let mut expected: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+            for (rect, &number) in numbers.iter().enumerate() {
+                expected.entry(number).or_default().push(rect);
+            }
+            let mut found = cluster_rects(&rects, 3.0, 1);
+            found.sort_unstable();
+            let expected: Vec<Vec<usize>> = expected.into_values().collect();
+            assert_eq!(found, expected, "page {page}");
+        }
+    }
+
+    #[test]
     fn test_cluster_rects_many_wide_and_tall_stays_subquadratic() {
         let mut rects = Vec::with_capacity(4_000);
         for i in 0..2_000 {
@@ -5194,6 +5159,30 @@ mod tests {
     }
 
     #[test]
+    fn regions_that_share_rows_are_one_place_to_look() {
+        let rows_of = |rows: &[(f32, f32)]| {
+            let hints = rows.iter().enumerate().map(|(column, &(y_bottom, y_top))| RectHintRegion {
+                x_left: 50.0 + 100.0 * column as f32,
+                x_right: 90.0 + 100.0 * column as f32,
+                y_bottom,
+                y_top,
+                cluster_rects: Vec::new(),
+            });
+            rows_of_hints(&hints.collect::<Vec<_>>())
+        };
+        // Three columns of a table, and further up a region on its own.
+        let columns = [(100.0, 180.0), (90.0, 170.0), (400.0, 500.0), (100.0, 200.0)];
+        assert_eq!(rows_of(&columns), [(400.0, 500.0), (90.0, 200.0)]);
+        // The first and the last share no row, but each does with the second.
+        assert_eq!(rows_of(&[(300.0, 400.0), (190.0, 310.0), (100.0, 200.0)]), [(100.0, 400.0)]);
+        // One inside another leaves the outer one as it is.
+        assert_eq!(rows_of(&[(100.0, 400.0), (200.0, 300.0)]), [(100.0, 400.0)]);
+        // Two that only touch are two places, from the top down.
+        assert_eq!(rows_of(&[(100.0, 200.0), (200.0, 300.0)]), [(200.0, 300.0), (100.0, 200.0)]);
+        assert_eq!(rows_of(&[]), []);
+    }
+
+    #[test]
     fn stacked_box_three_rows_below_cluster_minimum() {
         // Pins a deliberate precision gate: a 3-box stack stays below the
         // main loop's 6-rect cluster minimum and is NOT detected end-to-end.
@@ -5435,6 +5424,9 @@ mod tests {
         assert!(table.cells[1][1].contains("host-based firewall"));
         assert!(table.cells[1][1].contains("default-deny rule"));
         assert!(table.cells[2][1].contains("deny unauthorized"));
+        let edges = table.edges.expect("the lines around its cells");
+        assert_eq!(edges.x, col_edges);
+        assert_eq!(edges.y, [340.0, 300.0, 230.0, 160.0], "those between its rows");
     }
 
     /// Wire-bordered 4-column table whose header text is centered/right-aligned
