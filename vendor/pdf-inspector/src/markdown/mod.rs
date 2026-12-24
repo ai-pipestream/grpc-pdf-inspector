@@ -851,6 +851,10 @@ enum TableOutputMode {
 
 struct TableDetectionOutput {
     mode: TableOutputMode,
+    /// [`MarkdownOptions::data_tables`]
+    data_tables: bool,
+    /// The text items that are in a table.
+    items: HashSet<usize>,
     pages_with_detected_tables: HashSet<u32>,
     pages_with_tables: HashSet<u32>,
     markdown_by_page: HashMap<u32, Vec<PositionedMarkdown>>,
@@ -859,9 +863,11 @@ struct TableDetectionOutput {
 }
 
 impl TableDetectionOutput {
-    fn new(mode: TableOutputMode) -> Self {
+    fn new(mode: TableOutputMode, data_tables: bool) -> Self {
         Self {
             mode,
+            data_tables,
+            items: HashSet::new(),
             pages_with_detected_tables: HashSet::new(),
             pages_with_tables: HashSet::new(),
             markdown_by_page: HashMap::new(),
@@ -870,12 +876,20 @@ impl TableDetectionOutput {
         }
     }
 
+    /// Take a table out of the page's text, unless no such table is wanted.
+    /// `text_item` tells which text item one of the table's is.
     fn record(
         &mut self,
         page: u32,
         table: &crate::tables::Table,
         chart_order: Option<ChartProseOrder>,
-    ) {
+        text_item: impl Fn(usize) -> Option<usize>,
+    ) -> bool {
+        if !self.data_tables && table.kind == crate::tables::TableKind::Data {
+            return false;
+        }
+        self.items
+            .extend(table.item_indices.iter().filter_map(|&idx| text_item(idx)));
         self.pages_with_detected_tables.insert(page);
         match self.mode {
             TableOutputMode::Markdown => {
@@ -898,6 +912,7 @@ impl TableDetectionOutput {
                 }
             }
         }
+        true
     }
 
     fn has_tables_on_page(&self, page: u32) -> bool {
@@ -1292,6 +1307,9 @@ pub struct MarkdownOptions {
     pub include_page_numbers: bool,
     /// Strip repeated headers/footers that appear on many pages
     pub strip_headers_footers: bool,
+    /// Find tables of data. Without it text that stands in columns stays
+    /// text, and only a table of contents is found.
+    pub data_tables: bool,
     /// Keep the page's own `*`, `#`, backtick and `<` characters apart from
     /// the markup the renderer writes. Set only by
     /// [`to_marked_markdown_from_items_with_rects_and_page_count`], which
@@ -1329,6 +1347,7 @@ impl Default for MarkdownOptions {
             include_links: true,
             include_page_numbers: false,
             strip_headers_footers: true,
+            data_tables: true,
             mark_literals: false,
         }
     }
@@ -1647,8 +1666,7 @@ fn convert_items_with_rects_lines_and_table_output(
         .unwrap_or(font_stats.most_common_size);
 
     // Detect tables on each page
-    let mut table_items: HashSet<usize> = HashSet::new();
-    let mut table_output = TableDetectionOutput::new(table_output_mode);
+    let mut table_output = TableDetectionOutput::new(table_output_mode, options.data_tables);
 
     // Running headers/footers repeat verbatim at the same position on many
     // pages. When such a block wraps a long title over aligned lines, the
@@ -1833,6 +1851,7 @@ fn convert_items_with_rects_lines_and_table_output(
 
             // Track which band-local indices are claimed by structural detection
             let mut rect_claimed: HashSet<usize> = HashSet::new();
+            let text_item = |idx: usize| Some(group.get(*band_index_map.get(idx)?)?.0);
 
             // Pre-claim chart items: every detector below skips claimed
             // indices, and unclaimed-by-tables text flows out as plain lines.
@@ -1855,15 +1874,9 @@ fn convert_items_with_rects_lines_and_table_output(
                     if coverage < 0.5 {
                         continue;
                     }
-                    for &idx in &table.item_indices {
-                        rect_claimed.insert(idx);
-                        if let Some(&page_idx) = band_index_map.get(idx) {
-                            if let Some(&(global_idx, _)) = group.get(page_idx) {
-                                table_items.insert(global_idx);
-                            }
-                        }
+                    if table_output.record(page, table, chart_prose_order, text_item) {
+                        rect_claimed.extend(&table.item_indices);
                     }
-                    table_output.record(page, table, chart_prose_order);
                 }
             }
 
@@ -1879,30 +1892,18 @@ fn convert_items_with_rects_lines_and_table_output(
                 {
                     continue;
                 }
-                for &idx in &table.item_indices {
-                    rect_claimed.insert(idx);
-                    if let Some(&page_idx) = band_index_map.get(idx) {
-                        if let Some(&(global_idx, _)) = group.get(page_idx) {
-                            table_items.insert(global_idx);
-                        }
-                    }
+                if table_output.record(page, table, chart_prose_order, text_item) {
+                    rect_claimed.extend(&table.item_indices);
                 }
-                table_output.record(page, table, chart_prose_order);
             }
 
             // 2. Line-based detection on unclaimed items (when rects didn't find tables)
             if rect_claimed.is_empty() {
                 let line_tables = detect_tables_from_lines(band_items, band_lines, page);
                 for table in &line_tables {
-                    for &idx in &table.item_indices {
-                        rect_claimed.insert(idx);
-                        if let Some(&page_idx) = band_index_map.get(idx) {
-                            if let Some(&(global_idx, _)) = group.get(page_idx) {
-                                table_items.insert(global_idx);
-                            }
-                        }
+                    if table_output.record(page, table, chart_prose_order, text_item) {
+                        rect_claimed.extend(&table.item_indices);
                     }
-                    table_output.record(page, table, chart_prose_order);
                 }
             }
 
@@ -1929,18 +1930,9 @@ fn convert_items_with_rects_lines_and_table_output(
                     if let Some(table) =
                         try_build_rect_guided_table(&inside_items, &hint.cluster_rects)
                     {
-                        for &idx in &table.item_indices {
-                            if let Some(&band_idx) = inside_map.get(idx) {
-                                if let Some(&page_idx) = band_index_map.get(band_idx) {
-                                    if let Some(&(global_idx, _)) = group.get(page_idx) {
-                                        table_items.insert(global_idx);
-                                    }
-                                }
-                            }
-                        }
-                        table_output.record(page, &table, chart_prose_order);
-                        for &band_idx in &inside_map {
-                            rect_claimed.insert(band_idx);
+                        let text_item = |idx: usize| text_item(*inside_map.get(idx)?);
+                        if table_output.record(page, &table, chart_prose_order, text_item) {
+                            rect_claimed.extend(&inside_map);
                         }
                     }
                 }
@@ -1987,16 +1979,8 @@ fn convert_items_with_rects_lines_and_table_output(
                             );
                             continue;
                         }
-                        for &idx in &table.item_indices {
-                            if let Some(&band_idx) = index_map.get(idx) {
-                                if let Some(&page_idx) = band_index_map.get(band_idx) {
-                                    if let Some(&(global_idx, _)) = group.get(page_idx) {
-                                        table_items.insert(global_idx);
-                                    }
-                                }
-                            }
-                        }
-                        table_output.record(page, &table, chart_prose_order);
+                        let text_item = |idx: usize| text_item(*index_map.get(idx)?);
+                        table_output.record(page, &table, chart_prose_order, text_item);
                     }
                 };
 
@@ -2042,23 +2026,12 @@ fn convert_items_with_rects_lines_and_table_output(
             }
 
             // 4. Column-based table detection for borderless tabular layouts.
-            let band_has_tables = band_items.iter().enumerate().any(|(idx, _)| {
-                band_index_map
-                    .get(idx)
-                    .and_then(|&page_idx| group.get(page_idx))
-                    .is_some_and(|&(global_idx, _)| table_items.contains(&global_idx))
-            });
+            let band_has_tables = (0..band_items.len())
+                .any(|idx| text_item(idx).is_some_and(|idx| table_output.items.contains(&idx)));
             let has_structural_elements = band_rects.len() >= 6 || band_lines.len() >= 4;
             if !band_has_tables && !has_structural_elements {
                 if let Some(table) = crate::tables::try_build_table_from_columns(band_items, page) {
-                    for &idx in &table.item_indices {
-                        if let Some(&page_idx) = band_index_map.get(idx) {
-                            if let Some(&(global_idx, _)) = group.get(page_idx) {
-                                table_items.insert(global_idx);
-                            }
-                        }
-                    }
-                    table_output.record(page, &table, chart_prose_order);
+                    table_output.record(page, &table, chart_prose_order, text_item);
                 }
             }
         }
@@ -2112,12 +2085,8 @@ fn convert_items_with_rects_lines_and_table_output(
                     .unzip();
                 let line_tables = detect_tables_from_lines(&page_text, &synth_lines, page);
                 for table in &line_tables {
-                    for &idx in &table.item_indices {
-                        if let Some(&global_idx) = page_text_map.get(idx) {
-                            table_items.insert(global_idx);
-                        }
-                    }
-                    table_output.record(page, table, chart_prose_order);
+                    let text_item = |idx: usize| page_text_map.get(idx).copied();
+                    table_output.record(page, table, chart_prose_order, text_item);
                 }
             }
         }
@@ -2173,17 +2142,11 @@ fn convert_items_with_rects_lines_and_table_output(
                     );
                     continue;
                 }
-                for &idx in &table.item_indices {
-                    if let Some(&page_idx) = chart_free_map
-                        .get(idx)
-                        .and_then(|&band_idx| band_index_map.get(band_idx))
-                    {
-                        if let Some(&(global_idx, _)) = group.get(page_idx) {
-                            table_items.insert(global_idx);
-                        }
-                    }
-                }
-                table_output.record(page, table, chart_prose_order);
+                let text_item = |idx: usize| {
+                    let page_idx = *band_index_map.get(*chart_free_map.get(idx)?)?;
+                    Some(group.get(page_idx)?.0)
+                };
+                table_output.record(page, table, chart_prose_order, text_item);
             }
         }
     }
@@ -2253,7 +2216,7 @@ fn convert_items_with_rects_lines_and_table_output(
     let non_table_items: Vec<(usize, TextItem)> = text_items
         .into_iter()
         .enumerate()
-        .filter(|(idx, _)| !table_items.contains(idx))
+        .filter(|(idx, _)| !table_output.items.contains(idx))
         .collect();
 
     // Find pages that are table-only (no remaining non-table text)
@@ -2476,14 +2439,14 @@ mod tests {
     #[cfg(feature = "ocr")]
     #[test]
     fn complete_table_output_marks_only_pages_with_emitted_tables() {
-        let mut output = TableDetectionOutput::new(TableOutputMode::CompleteTables);
+        let mut output = TableDetectionOutput::new(TableOutputMode::CompleteTables, true);
         let incomplete = crate::tables::Table::new(
             vec![100.0, 200.0],
             vec![300.0],
             vec![vec!["header a".into(), "header b".into()]],
             vec![0, 1],
         );
-        output.record(1, &incomplete, None);
+        output.record(1, &incomplete, None, Some);
         assert!(output.has_detected_tables_on_page(1));
         assert!(!output.has_tables_on_page(1));
         assert!(output.complete_tables.is_empty());
@@ -2497,7 +2460,7 @@ mod tests {
             ],
             vec![0, 1, 2, 3],
         );
-        output.record(1, &complete, None);
+        output.record(1, &complete, None, Some);
         assert!(output.has_tables_on_page(1));
         assert_eq!(output.complete_tables.len(), 1);
     }
@@ -2757,6 +2720,28 @@ mod tests {
         let mut it = make_item(x, y, page);
         it.width = width;
         it
+    }
+
+    #[test]
+    fn a_table_of_data_nobody_wants_stays_text() {
+        let render = |rows: [&str; 5], data_tables| {
+            let cells = rows.iter().enumerate().flat_map(|(row, cells)| {
+                let y = 700.0 - 14.0 * row as f32;
+                cells.split('|').zip([72.0, 122.0, 372.0]).map(move |(text, x)| {
+                    let item = make_item_w(x, y, 5.0 * text.len() as f32, 1);
+                    TextItem { text: text.into(), ..item }
+                })
+            });
+            let options = MarkdownOptions { data_tables, ..Default::default() };
+            to_markdown_from_items(cells.collect(), options)
+        };
+        let data = ["No.|Grain|Tonnes", "12|Oats|125.1", "13|Rye|98.4", "14|Barley|77.0", "15|Wheat|340.9"];
+        assert!(render(data, true).contains("|12|Oats|125.1|\n"), "a table");
+        assert_eq!(render(data, false).trim(), data.join(" ").replace('|', " "), "its text");
+
+        let contents = ["1|Aims .......|3", "2|Methods ....|7", "3|Results ....|12", "4|Sources ....|21", "5|Index ......|30"];
+        let list = render(contents, false);
+        assert!(list.starts_with("1 Aims .......\t3\n2 Methods ....\t7\n"), "{list}");
     }
 
     #[test]
