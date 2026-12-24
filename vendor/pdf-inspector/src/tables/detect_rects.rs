@@ -8,6 +8,10 @@ use crate::types::{PdfRect, TextItem};
 
 use super::Table;
 
+mod bars;
+
+use bars::has_chart_bar_signature;
+
 const DOMINANT_PAGE_BACKGROUND_MIN_REPETITIONS: usize = 8;
 const COMPETING_TABLE_MIN_ROWS: usize = 8;
 
@@ -1721,10 +1725,12 @@ pub(crate) fn assign_items_to_grid(
 
         // Find column: cx must be between col_edges[c] and col_edges[c+1]
         let col = (0..num_cols).find(|&c| cx >= col_edges[c] - 2.0 && cx <= col_edges[c + 1] + 2.0);
+        // Most of a page is in no column of a small table on it.
+        let Some(c) = col else { continue };
         // Find row: cy must be between row_edges[r+1] (bottom) and row_edges[r] (top)
         let row = (0..num_rows).find(|&r| cy >= row_edges[r + 1] - 2.0 && cy <= row_edges[r] + 2.0);
 
-        if let (Some(c), Some(r)) = (col, row) {
+        if let Some(r) = row {
             cell_items[r][c].push((idx, item));
             indices.push(idx);
         }
@@ -2535,115 +2541,6 @@ fn has_external_segmented_bar_labels(
         .count();
 
     labeled_rows >= 2 && labeled_rows * 2 >= geometry.row_bands.len()
-}
-
-/// Recognize filled vertical or horizontal bars whose geometry and labels are
-/// data-driven rather than uniform table cells.
-fn has_chart_bar_signature(
-    items: &[TextItem],
-    group_rects: &[(f32, f32, f32, f32)],
-    page: u32,
-) -> bool {
-    let numeric_or_empty = |(rx, ry, rw, rh): (f32, f32, f32, f32)| {
-        let inside: Vec<&TextItem> = items
-            .iter()
-            .filter(|it| {
-                let cx = it.x + it.width / 2.0;
-                it.page == page && cx >= rx && cx <= rx + rw && it.y >= ry && it.y <= ry + rh
-            })
-            .collect();
-        // Any number of numeric data labels is chart-like; a single run of
-        // word text inside means a table cell.
-        inside.iter().all(|it| {
-            let t = it.text.trim();
-            let data = t
-                .chars()
-                .filter(|c| c.is_ascii_digit() || ",.%-".contains(*c))
-                .count();
-            t.is_empty() || data * 2 >= t.chars().count()
-        })
-    };
-
-    // Bars: the dominant equal-width family, arranged in >=2 spaced columns
-    // (inter-column gap >= half a bar width — table cell rects touch), with
-    // data-driven height variation (checkbox/cell grids are uniform).
-    // Mirrored predicate catches horizontal bar charts.
-    let bar_family = |pos: fn(&(f32, f32, f32, f32)) -> f32,
-                      breadth: fn(&(f32, f32, f32, f32)) -> f32,
-                      length: fn(&(f32, f32, f32, f32)) -> f32,
-                      along: fn(&(f32, f32, f32, f32)) -> f32| {
-        group_rects.iter().any(|anchor| {
-            let bw = breadth(anchor);
-            if bw <= 0.0 {
-                return false;
-            }
-            let family: Vec<&(f32, f32, f32, f32)> = group_rects
-                .iter()
-                .filter(|r| {
-                    (breadth(r) - bw).abs() <= (bw * 0.1).max(2.0)
-                        && length(r) > 0.0
-                        && length(r) < bw * 20.0
-                })
-                .collect();
-            if family.len() < 4 {
-                return false;
-            }
-            // Distinct positions along the axis (bar columns).
-            let mut positions: Vec<f32> = Vec::new();
-            for r in &family {
-                let p = pos(r);
-                if !positions.iter().any(|&q| (q - p).abs() <= 2.0) {
-                    positions.push(p);
-                }
-            }
-            if positions.len() < 2 {
-                return false;
-            }
-            positions.sort_by(|a, b| a.total_cmp(b));
-            let min_gap = positions
-                .windows(2)
-                .map(|w| w[1] - w[0] - bw)
-                .fold(f32::INFINITY, f32::min);
-            if min_gap < bw * 0.5 {
-                return false;
-            }
-            // Data-driven variation along the bar direction.
-            let len_min = family
-                .iter()
-                .map(|r| length(r))
-                .fold(f32::INFINITY, f32::min);
-            let len_max = family
-                .iter()
-                .map(|r| length(r))
-                .fold(f32::NEG_INFINITY, f32::max);
-            if len_max < len_min * 1.3 {
-                return false;
-            }
-            // Grid rows disguise as bars: a table's cell rects have same-y,
-            // same-height partners in other columns (uniform row heights).
-            // Chart segments start where the previous datum ended, so their
-            // extents rarely pair up across positions.
-            let matched = family
-                .iter()
-                .filter(|r| {
-                    family.iter().any(|s| {
-                        (pos(s) - pos(r)).abs() > 2.0
-                            && (along(s) - along(r)).abs() <= 3.0
-                            && (length(s) - length(r)).abs() <= 3.0
-                    })
-                })
-                .count();
-            if matched * 5 >= family.len() * 3 {
-                return false;
-            }
-            family.iter().filter(|r| numeric_or_empty(***r)).count() * 3 >= family.len() * 2
-        })
-    };
-
-    // vertical bars: position/breadth = x/width, length = height, along = y
-    bar_family(|r| r.0, |r| r.2, |r| r.3, |r| r.1)
-        // horizontal bars: position/breadth = y/height, length = width, along = x
-        || bar_family(|r| r.1, |r| r.3, |r| r.2, |r| r.0)
 }
 
 fn is_chart_bar_cluster(
