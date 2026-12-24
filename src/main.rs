@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use tonic::transport::Server;
 
+use grpc_pdf_inspector::idle_trim;
 use grpc_pdf_inspector::limits::{InvalidLimit, Limits, ServerSettings};
 use grpc_pdf_inspector::logging;
 use grpc_pdf_inspector::metrics::{self, Metrics};
@@ -55,6 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let level = logging::level_from_vars(|name| std::env::var(name).ok())
         .unwrap_or_else(|error| refuse(error));
     logging::install(level)?;
+    idle_trim::start()?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
