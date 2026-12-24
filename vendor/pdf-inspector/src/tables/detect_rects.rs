@@ -39,11 +39,12 @@ impl UnionFind {
         self.parent[x]
     }
 
-    fn union(&mut self, a: usize, b: usize) {
+    /// Whether the two were in components of their own before.
+    fn union(&mut self, a: usize, b: usize) -> bool {
         let ra = self.find(a);
         let rb = self.find(b);
         if ra == rb {
-            return;
+            return false;
         }
         let new_size = self.size[ra] + self.size[rb];
         if self.rank[ra] < self.rank[rb] {
@@ -57,11 +58,24 @@ impl UnionFind {
             self.size[ra] = new_size;
             self.rank[ra] += 1;
         }
+        true
     }
 
-    fn component_size(&mut self, x: usize) -> usize {
-        let root = self.find(x);
-        self.size[root]
+    /// Whether `x` is in a component of [`MAX_CLUSTER_RECTS`] or more.
+    fn is_oversized(&mut self, x: usize) -> bool {
+        self.parent.len() >= MAX_CLUSTER_RECTS && {
+            let root = self.find(x);
+            self.size[root] >= MAX_CLUSTER_RECTS
+        }
+    }
+
+    /// From which place in `bucket` on all are in one component.
+    fn joined_from(&mut self, bucket: &[usize]) -> usize {
+        let Some(root) = bucket.last().map(|&last| self.find(last)) else {
+            return 0;
+        };
+        let other = bucket.iter().rposition(|&index| self.find(index) != root);
+        other.map_or(0, |place| place + 1)
     }
 }
 
@@ -105,27 +119,35 @@ fn union_bucket_pairs(
     bucket: &[usize],
     tolerance: f32,
 ) {
-    let m = bucket.len();
     let mut pairs = 0usize;
-    'cell: for a in 0..m {
+    // Rects that are in one component already have nothing to add to it. All
+    // of a stack are after its first row, and in every other cell they cover.
+    let mut joined = uf.joined_from(bucket);
+    let mut a = 0;
+    'cell: while a < joined {
         let i = bucket[a];
-        if uf.component_size(i) >= MAX_CLUSTER_RECTS {
+        a += 1;
+        if uf.is_oversized(i) {
             continue;
         }
-        for &j in &bucket[a + 1..] {
+        let mut merged = false;
+        for &j in &bucket[a..] {
             if pairs >= MAX_CLUSTER_PAIRS_PER_CELL {
                 break 'cell;
             }
-            if uf.component_size(j) >= MAX_CLUSTER_RECTS {
+            if uf.is_oversized(j) {
                 continue;
             }
             pairs += 1;
             if rects_overlap(&rects[i], &rects[j], tolerance) {
-                uf.union(i, j);
-                if uf.component_size(i) >= MAX_CLUSTER_RECTS {
+                merged |= uf.union(i, j);
+                if uf.is_oversized(i) {
                     break;
                 }
             }
+        }
+        if merged {
+            joined = uf.joined_from(bucket);
         }
     }
 }
@@ -139,7 +161,7 @@ fn union_rect_against_bands(
     hi: i32,
     tolerance: f32,
 ) {
-    if uf.component_size(i) >= MAX_CLUSTER_RECTS {
+    if uf.is_oversized(i) {
         return;
     }
     let mut pairs = 0usize;
@@ -152,13 +174,13 @@ fn union_rect_against_bands(
             if pairs >= MAX_CLUSTER_PAIRS_PER_CELL {
                 return;
             }
-            if i == j || uf.component_size(j) >= MAX_CLUSTER_RECTS {
+            if i == j || uf.is_oversized(j) {
                 continue;
             }
             pairs += 1;
             if rects_overlap(&rects[i], &rects[j], tolerance) {
                 uf.union(i, j);
-                if uf.component_size(i) >= MAX_CLUSTER_RECTS {
+                if uf.is_oversized(i) {
                     return;
                 }
             }
@@ -226,7 +248,7 @@ pub(crate) fn cluster_rects(
     // Oversized spans skip insert. Range-query occupied cells they cover so
     // later X-ranges are not starved and we do not scan unrelated rows.
     for &i in &large {
-        if uf.component_size(i) >= MAX_CLUSTER_RECTS {
+        if uf.is_oversized(i) {
             continue;
         }
         let (x, y, w, h) = rects[i];
@@ -246,22 +268,22 @@ pub(crate) fn cluster_rects(
                     if pairs >= MAX_CLUSTER_PAIRS_PER_CELL {
                         break;
                     }
-                    if uf.component_size(j) >= MAX_CLUSTER_RECTS {
+                    if uf.is_oversized(j) {
                         continue;
                     }
                     pairs += 1;
                     if rects_overlap(&rects[i], &rects[j], tolerance) {
                         uf.union(i, j);
-                        if uf.component_size(i) >= MAX_CLUSTER_RECTS {
+                        if uf.is_oversized(i) {
                             break;
                         }
                     }
                 }
-                if uf.component_size(i) >= MAX_CLUSTER_RECTS {
+                if uf.is_oversized(i) {
                     break;
                 }
             }
-            if uf.component_size(i) >= MAX_CLUSTER_RECTS {
+            if uf.is_oversized(i) {
                 break;
             }
         }
@@ -4254,6 +4276,48 @@ mod tests {
         let groups = cluster_rects(&rects, 0.0, 2);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].len(), 2);
+    }
+
+    #[test]
+    fn test_cluster_rects_are_what_every_pair_says() {
+        // Numbers that look random and are the same on every run.
+        let mut state = 7_u64;
+        let mut below = |limit: u64| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (state >> 33) % limit
+        };
+        for page in 0..300 {
+            let largest = [20, 90, 400][page % 3];
+            let rects: Vec<(f32, f32, f32, f32)> = (0..2 + below(100))
+                .map(|_| {
+                    let (x, y) = (below(600) as f32, below(800) as f32);
+                    (x, y, below(largest) as f32, below(largest) as f32)
+                })
+                .collect();
+            // Each rect gets the smallest number among those it overlaps,
+            // until none changes.
+            let mut numbers: Vec<usize> = (0..rects.len()).collect();
+            loop {
+                let before = numbers.clone();
+                for (a, b) in (0..rects.len()).flat_map(|a| (0..a).map(move |b| (a, b))) {
+                    if rects_overlap(&rects[a], &rects[b], 3.0) {
+                        let least = numbers[a].min(numbers[b]);
+                        (numbers[a], numbers[b]) = (least, least);
+                    }
+                }
+                if numbers == before {
+                    break;
+                }
+            }
+            let mut expected: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+            for (rect, &number) in numbers.iter().enumerate() {
+                expected.entry(number).or_default().push(rect);
+            }
+            let mut found = cluster_rects(&rects, 3.0, 1);
+            found.sort_unstable();
+            let expected: Vec<Vec<usize>> = expected.into_values().collect();
+            assert_eq!(found, expected, "page {page}");
+        }
     }
 
     #[test]
