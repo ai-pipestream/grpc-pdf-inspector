@@ -266,6 +266,83 @@ async fn shaded_cells_are_no_chart() {
 }
 
 #[tokio::test]
+async fn a_table_with_shaded_columns_is_found_once() {
+    // The shades of a column touch each other and those of the next do not, so
+    // the columns say one by one that there is a table, and they are too wide
+    // to be taken for one place.
+    let mut content = String::new();
+    for (left, shades) in [
+        (60, [1, 2, 1, 1, 2, 1, 1]),
+        (230, [2, 1, 1, 2, 1, 1, 1]),
+        (400, [1, 1, 2, 1, 1, 1, 2]),
+    ] {
+        let mut top = 700;
+        for (at, rows) in shades.into_iter().enumerate() {
+            top -= 16 * rows;
+            let height = 16 * rows;
+            content.push_str(&format!(
+                "0.{} g {left} {top} 150 {height} re f\n",
+                8 + at % 2
+            ));
+        }
+    }
+    content.push_str("0 g\n");
+    for row in 0..9 {
+        let cells = match row {
+            0 => ["Mill", "Looms", "Wheels"].map(str::to_owned),
+            _ => [
+                format!("Site {row}"),
+                format!("{}", 900 - 97 * row),
+                format!("{}", 80 + 61 * row),
+            ],
+        };
+        for (cell, x) in cells.iter().zip([64.0, 240.0, 410.0]) {
+            content.push_str(&text(x, 689.0 - 16.0 * f64::from(row), cell));
+        }
+    }
+    assert_eq!(document_tables(&parsed(&content, None).await), [(9, 3)]);
+}
+
+#[tokio::test]
+async fn bars_beside_each_other_are_no_table() {
+    // Eight bars of six parts, each with its share written on it, over a
+    // table without a rule.
+    let mut content = String::new();
+    for bar in 0..8 {
+        let (left, mut bottom) = (80 + 46 * bar, 440);
+        content.push_str(&text(
+            f64::from(left + 6),
+            426.0,
+            &format!("{}", 1990 + bar),
+        ));
+        for part in 0..6 {
+            let share = 12 + (7 * bar + 11 * part) % 41;
+            content.push_str(&format!(
+                "0.{} g {left} {bottom} 32 {share} re f 0 g\n",
+                4 + part % 5
+            ));
+            let middle = f64::from(bottom) + f64::from(share) / 2.0 - 3.0;
+            content.push_str(&text(f64::from(left + 6), middle, &format!("{share}%")));
+            bottom += share;
+        }
+    }
+    for row in 0..8 {
+        let cells = match row {
+            0 => ["Mill", "Looms", "Wheels"].map(str::to_owned),
+            _ => [
+                format!("Site {row}"),
+                format!("{}", 900 - 97 * row),
+                format!("{}", 80 + 61 * row),
+            ],
+        };
+        for (cell, x) in cells.iter().zip([76.0, 210.0, 330.0]) {
+            content.push_str(&text(x, 360.0 - 16.0 * f64::from(row), cell));
+        }
+    }
+    assert_eq!(document_tables(&parsed(&content, None).await), [(8, 3)]);
+}
+
+#[tokio::test]
 async fn columns_under_heat_maps_are_read_one_after_the_other() {
     const LEFT: [&str; 8] = [
         "The harbour master kept a ledger of every vessel",
