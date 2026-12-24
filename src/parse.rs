@@ -834,6 +834,7 @@ fn parse(
                         page_items,
                         MarkdownOptions {
                             data_tables,
+                            rects_only_for_tables: true,
                             ..MarkdownOptions::default()
                         },
                         of_page(&rects, page_no),
