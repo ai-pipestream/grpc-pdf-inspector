@@ -24,6 +24,8 @@
 //! and a value that does not parse is reported as the string it was rather
 //! than dropped or guessed at.
 
+mod links;
+
 use std::collections::HashMap;
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Permissions};
@@ -126,6 +128,7 @@ impl<'a> Reader<'a> {
     /// The whole metadata message.
     fn read(&self) -> pb::PdfMetadata {
         let destinations = self.named_destinations();
+        let pages = self.page_geometry();
         pb::PdfMetadata {
             info: Some(self.info()),
             xmp_packet: self.xmp_packet(),
@@ -140,8 +143,8 @@ impl<'a> Reader<'a> {
             encryption: Some(self.encryption()),
             outline: self.outline(&destinations),
             embedded_files: self.embedded_files(),
-            pages: self.page_geometry(),
-            links: self.links(&destinations),
+            links: self.links(&destinations, &pages),
+            pages,
             destinations: destinations
                 .iter()
                 .map(|(name, page_no)| pb::NamedDestination {
@@ -670,51 +673,6 @@ impl<'a> Reader<'a> {
             }
         }
         labels
-    }
-
-    // --- Link annotations --------------------------------------------------
-
-    /// Every `/Link` annotation in the document, with its target resolved.
-    fn links(&self, destinations: &[(String, u32)]) -> Vec<pb::LinkTarget> {
-        let mut links = Vec::new();
-        for (page_no, page_id) in &self.page_ids {
-            let Some(annotations) = self
-                .doc
-                .get_dictionary(*page_id)
-                .ok()
-                .and_then(|page| page.get_deref(b"Annots", self.doc).ok())
-                .and_then(|object| object.as_array().ok())
-            else {
-                continue;
-            };
-            for annotation in annotations {
-                let Some(annotation) = self
-                    .doc
-                    .dereference(annotation)
-                    .ok()
-                    .and_then(|(_, object)| object.as_dict().ok())
-                else {
-                    continue;
-                };
-                if annotation
-                    .get(b"Subtype")
-                    .ok()
-                    .and_then(|s| s.as_name().ok())
-                    != Some(b"Link")
-                {
-                    continue;
-                }
-                let (dest_page_no, dest_name, uri) = self.action_target(annotation, destinations);
-                links.push(pb::LinkTarget {
-                    page_no: *page_no,
-                    rect: annotation.get(b"Rect").ok().and_then(rect),
-                    uri,
-                    dest_page_no,
-                    dest_name,
-                });
-            }
-        }
-        links
     }
 
     // --- Trees -------------------------------------------------------------

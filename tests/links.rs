@@ -13,6 +13,7 @@ mod common;
 
 use grpc_pdf_inspector::proto::ai::pipestream::document::v1 as doc;
 use grpc_pdf_inspector::proto::v1 as pb;
+use lopdf::{Document, Object, dictionary};
 
 const TARGET: &str = "https://example.invalid/target";
 
@@ -183,4 +184,168 @@ async fn a_document_with_no_annotations_carries_no_link_runs() {
         assert!(base.spans.is_empty());
         assert!(base.hyperlink.is_none());
     }
+}
+
+/// A page that is shown otherwise than the file draws it, with words on it
+/// and a rectangle around them.
+struct Shown {
+    page: common::FramedPage,
+    words: &'static str,
+    /// The rectangle's corners in the file.
+    corners: [i64; 4],
+    /// Left, bottom, width and height of what the page shows of it.
+    shown: [f64; 4],
+}
+
+fn pages_shown_otherwise() -> Vec<Shown> {
+    let page = |content: &str| common::FramedPage {
+        content: content.to_owned(),
+        ..common::FramedPage::default()
+    };
+    vec![
+        // The visible page begins 36 points into the sheet.
+        Shown {
+            page: common::FramedPage {
+                crop_box: Some([36, 20, 432, 396]),
+                ..page("BT /F1 12 Tf 1 0 0 1 100 300 Tm (cropped sheet) Tj ET")
+            },
+            words: "cropped sheet",
+            corners: [98, 296, 190, 314],
+            shown: [62.0, 276.0, 92.0, 18.0],
+        },
+        // Turned a quarter clockwise, 792 points wide and 612 high.
+        Shown {
+            page: common::FramedPage {
+                rotate: Some(90.into()),
+                ..page("BT /F1 1 Tf 0 11 -11 0 60 54 Tm (The analytical engine) Tj ET")
+            },
+            words: "The analytical engine",
+            corners: [47, 50, 63, 170],
+            shown: [50.0, 549.0, 120.0, 16.0],
+        },
+        // Upside down.
+        Shown {
+            page: common::FramedPage {
+                rotate: Some(180.into()),
+                ..page("BT /F1 12 Tf 1 0 0 1 100 700 Tm (upside down) Tj ET")
+            },
+            words: "upside down",
+            corners: [98, 696, 190, 714],
+            shown: [422.0, 78.0, 92.0, 18.0],
+        },
+        // Turned a quarter anticlockwise.
+        Shown {
+            page: common::FramedPage {
+                rotate: Some(270.into()),
+                ..page("BT /F1 1 Tf 0 -11 11 0 500 762 Tm (reading down the sheet) Tj ET")
+            },
+            words: "reading down the sheet",
+            corners: [498, 630, 513, 766],
+            shown: [26.0, 498.0, 136.0, 15.0],
+        },
+        // Over the edge of an upright page, its corners the other way around.
+        Shown {
+            page: page("BT /F1 12 Tf 1 0 0 1 500 500 Tm (near the edge) Tj ET"),
+            words: "near the edge",
+            corners: [700, 514, 498, 496],
+            shown: [498.0, 496.0, 114.0, 18.0],
+        },
+    ]
+}
+
+/// The document of `page` with a link on it, to `uri` or, without one, to the
+/// page itself. `rect` makes the object that says where the link is.
+fn linked_page(
+    page: &common::FramedPage,
+    uri: Option<&str>,
+    rect: impl FnOnce(&mut Document) -> Object,
+) -> Vec<u8> {
+    let mut pdf =
+        Document::load_mem(&common::framed_pdf_with(page.clone())).expect("reload the page");
+    let page_id = pdf.page_iter().next().expect("one page");
+    let rect = rect(&mut pdf);
+    let mut link = dictionary! { "Type" => "Annot", "Subtype" => "Link", "Rect" => rect };
+    match uri {
+        Some(uri) => link.set(
+            "A",
+            dictionary! { "S" => "URI", "URI" => Object::string_literal(uri) },
+        ),
+        None => link.set("Dest", vec![Object::Reference(page_id), "Fit".into()]),
+    }
+    let link_id = pdf.add_object(link);
+    pdf.get_dictionary_mut(page_id)
+        .expect("the page")
+        .set("Annots", vec![Object::Reference(link_id)]);
+    let mut bytes = Vec::new();
+    pdf.save_to(&mut bytes).expect("serialize the page");
+    bytes
+}
+
+fn corners(of: [i64; 4]) -> Object {
+    Object::Array(of.map(Object::Integer).to_vec())
+}
+
+/// Where the document's metadata says its one link is, as left, bottom,
+/// width and height.
+async fn listed_rect(pdf: &[u8]) -> [f64; 4] {
+    let options = pb::PdfOptions {
+        mode: pb::ProcessMode::DetectOnly.into(),
+        emit_metadata: true,
+        ..Default::default()
+    };
+    let harness = common::start().await;
+    let events = harness.parse(pdf, options).await.expect("it should parse");
+    let links = &common::metadata(&events).links;
+    assert_eq!(links.len(), 1, "{links:?}");
+    let rect = links[0].rect.as_ref().expect("a link has a rectangle");
+    [rect.x, rect.y, rect.width, rect.height]
+}
+
+fn assert_near(rect: [f64; 4], shown: [f64; 4], words: &str) {
+    let near = rect
+        .iter()
+        .zip(shown)
+        .all(|(side, other)| (side - other).abs() < 0.01);
+    assert!(near, "{words}: {rect:?}, and the page shows {shown:?}");
+}
+
+#[tokio::test]
+async fn a_link_is_measured_on_the_page_as_it_is_shown() {
+    for case in pages_shown_otherwise() {
+        for uri in [Some(TARGET), None] {
+            let pdf = linked_page(&case.page, uri, |_| corners(case.corners));
+            assert_near(listed_rect(&pdf).await, case.shown, case.words);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_link_to_a_page_is_on_its_words_however_the_page_is_shown() {
+    for case in pages_shown_otherwise() {
+        let pdf = linked_page(&case.page, None, |_| corners(case.corners));
+        let options = pb::PdfOptions {
+            emit_document: true,
+            ..Default::default()
+        };
+        let harness = common::start().await;
+        let events = harness.parse(&pdf, options).await.expect("it should parse");
+        let document = common::documents(&events)[0];
+        let base = document.texts.iter().map(base_of).next().expect("a text");
+        assert_eq!(base.text, case.words);
+        let targets: Vec<Option<&str>> = base
+            .spans
+            .iter()
+            .map(|span| span.target.as_ref().map(|target| target.r#ref.as_str()))
+            .collect();
+        assert_eq!(targets, [Some("#/pages/1")], "{}", case.words);
+    }
+}
+
+#[tokio::test]
+async fn a_rectangle_that_is_an_object_of_its_own_is_read() {
+    let case = &pages_shown_otherwise()[0];
+    let pdf = linked_page(&case.page, Some(TARGET), |pdf| {
+        Object::Reference(pdf.add_object(corners(case.corners)))
+    });
+    assert_near(listed_rect(&pdf).await, case.shown, case.words);
 }
