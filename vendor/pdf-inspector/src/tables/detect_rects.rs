@@ -9,6 +9,7 @@ use crate::types::{PdfRect, TextItem};
 use super::Table;
 
 mod bars;
+mod crossed;
 pub(crate) mod highlight;
 
 use bars::has_chart_bar_signature;
@@ -1036,7 +1037,7 @@ pub fn detect_tables_from_rects(
         }
     }
 
-    highlight::without_highlights(tables, hint_regions, items)
+    highlight::without_false_tables(tables, hint_regions, items)
 }
 
 /// Merge nearby hint regions that share a Y band.

@@ -22,21 +22,24 @@ const MIN_COLUMNS: usize = 3;
 /// table whose body alone is drawn as boxes.
 const MIN_ROWS_OUTSIDE: usize = 3;
 
+/// The left and the right end of something on the page.
+pub(super) type Span = (f32, f32);
+
 /// The runs that share a baseline, from left to right.
-struct Row {
-    y: f32,
+pub(super) struct Row {
+    pub(super) y: f32,
     /// Left and right end of each run, and its place in the page's items.
-    runs: Vec<(f32, f32, usize)>,
+    pub(super) runs: Vec<(f32, f32, usize)>,
     /// How far right the runs up to and including this one get.
     reach: Vec<f32>,
 }
 
 /// A page's text in rows, from the top down.
 pub(crate) struct PageRows<'a> {
-    items: &'a [TextItem],
-    rows: Vec<Row>,
+    pub(super) items: &'a [TextItem],
+    pub(super) rows: Vec<Row>,
     /// The height of the tallest item.
-    tallest: f32,
+    pub(super) tallest: f32,
 }
 
 /// The rows a table has besides the ones a detector was shown.
@@ -50,8 +53,8 @@ struct Beyond {
 }
 
 /// `tables` and `hints` without the ones that are only the shaded rows of a
-/// larger table.
-pub(super) fn without_highlights(
+/// larger table, and without the tables that lines of text go across.
+pub(super) fn without_false_tables(
     mut tables: Vec<Table>,
     mut hints: Vec<RectHintRegion>,
     items: &[TextItem],
@@ -63,7 +66,7 @@ pub(super) fn without_highlights(
     tables.retain(|table| {
         let mut own = table.item_indices.clone();
         own.sort_unstable();
-        !page.is_highlight(&own)
+        !page.is_highlight(&own) && !page.is_crossed(&own, &table.columns)
     });
     hints.retain(|hint| {
         let own = page.inside((hint.x_left, hint.y_bottom, hint.x_right, hint.y_top));
@@ -203,27 +206,33 @@ impl<'a> PageRows<'a> {
 
 /// Where the columns of these rows are: the stretches their claimed runs
 /// cover, with whatever overlaps taken together.
-fn columns_of(own: &[&Row], claimed: &[usize]) -> Vec<(f32, f32)> {
-    let mut runs: Vec<(f32, f32)> = own
+fn columns_of(own: &[&Row], claimed: &[usize]) -> Vec<Span> {
+    let mut runs: Vec<Span> = own
         .iter()
         .flat_map(|row| &row.runs)
         .filter(|run| claimed.binary_search(&run.2).is_ok())
         .map(|run| (run.0, run.1))
         .collect();
     runs.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut columns: Vec<(f32, f32)> = Vec::new();
-    for (left, right) in runs {
-        match columns.last_mut() {
-            Some(column) if left < column.1 => column.1 = column.1.max(right),
-            _ => columns.push((left, right)),
+    joined(&runs, 0.0)
+}
+
+/// `runs`, given from left to right, with those taken together that have less
+/// than `space` between them.
+pub(super) fn joined(runs: &[Span], space: f32) -> Vec<Span> {
+    let mut joined: Vec<Span> = Vec::new();
+    for &(left, right) in runs {
+        match joined.last_mut() {
+            Some(last) if left - last.1 < space => last.1 = last.1.max(right),
+            _ => joined.push((left, right)),
         }
     }
-    columns
+    joined
 }
 
 /// Whether the part of `row` that stands over or under `columns` keeps to
 /// them: every run in one column, and half of the columns with a run at least.
-fn fits(row: &Row, columns: &[(f32, f32)]) -> bool {
+fn fits(row: &Row, columns: &[Span]) -> bool {
     let (Some(first), Some(last)) = (columns.first(), columns.last()) else {
         return false;
     };
@@ -331,7 +340,7 @@ mod tests {
 
     /// Whether a table of these rows is still one on this page.
     fn stays(rows: impl IntoIterator<Item = usize>, columns: usize, items: &[TextItem]) -> bool {
-        let (tables, _) = without_highlights(vec![table(rows, columns)], Vec::new(), items);
+        let (tables, _) = without_false_tables(vec![table(rows, columns)], Vec::new(), items);
         !tables.is_empty()
     }
 
@@ -343,7 +352,7 @@ mod tests {
         assert!(!stays(0..3, 4, &items), "three rows at the start");
         assert!(!stays(0..2, 4, &items), "the header");
         assert!(!stays([5], 4, &items), "one row");
-        let (tables, hints) = without_highlights(Vec::new(), vec![hint(4..6), hint(0..12)], &items);
+        let (tables, hints) = without_false_tables(Vec::new(), vec![hint(4..6), hint(0..12)], &items);
         assert!(tables.is_empty());
         assert_eq!(hints.len(), 1, "nor is the place of two of them");
         assert_eq!(hints[0].y_top, baseline(0) + 11.0, "the whole table's is");
@@ -411,6 +420,15 @@ mod tests {
     }
 
     #[test]
+    fn columns_a_point_apart_are_columns() {
+        let mut items = page(12, 3);
+        for item in &mut items {
+            item.width = if item.x == COLUMNS[0].0 { 87.0 } else { 69.0 };
+        }
+        assert!(!stays(4..6, 3, &items));
+    }
+
+    #[test]
     fn a_row_with_most_of_its_cells_empty_does_not_go_on() {
         let mut items = page(3, 4);
         for row in 3..9 {
@@ -429,14 +447,14 @@ mod tests {
                 ..run(132.0, baseline(row) - 2.0, 4.0)
             });
         }
-        let (_, hints) = without_highlights(Vec::new(), vec![hint(4..6)], &items);
+        let (_, hints) = without_false_tables(Vec::new(), vec![hint(4..6)], &items);
         assert!(hints.is_empty());
     }
 
     #[test]
     fn a_table_without_text_is_left_as_it_is() {
         let empty = Table::new(vec![72.0], vec![600.0], vec![vec![String::new()]], Vec::new());
-        let (tables, hints) = without_highlights(vec![empty], vec![hint(20..22)], &page(3, 4));
+        let (tables, hints) = without_false_tables(vec![empty], vec![hint(20..22)], &page(3, 4));
         assert_eq!((tables.len(), hints.len()), (1, 1));
     }
 }
