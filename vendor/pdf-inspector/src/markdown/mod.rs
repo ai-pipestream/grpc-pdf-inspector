@@ -961,9 +961,9 @@ fn rect_cluster_spans_band_boundary(
         return false;
     }
     let clusters = crate::tables::detect_rects::cluster_rects(&page_rects, 3.0, 6);
-    let boundaries: Vec<f32> = bands[..bands.len() - 1].iter().map(|&(_, hi)| hi).collect();
+    let rows = crate::tables::detect_rects::highlight::PageRows::new(items);
 
-    boundaries.iter().any(|&b| {
+    bands[..bands.len() - 1].iter().any(|&(_, b)| {
         // Y-ranges of clusters that individually indicate the split cuts a
         // table: either ruled on both sides of the boundary, or ending at
         // the boundary with cell-like text row-aligned beyond it.
@@ -1017,7 +1017,7 @@ fn rect_cluster_spans_band_boundary(
                 })
                 .count();
             if far_aligned_rows >= 2 && far_aligned_rows * 2 >= row_ys.len() {
-                table_y_ranges.push((bbox.1, bbox.3));
+                table_y_ranges.push(rows.extent_of_table(bbox));
             }
         }
         if table_y_ranges.is_empty() {
