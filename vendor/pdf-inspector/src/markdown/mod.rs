@@ -7,6 +7,7 @@
 //! - Paragraphs
 
 pub(crate) mod analysis;
+mod baselines;
 mod classify;
 mod convert;
 mod furniture;
@@ -22,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 use crate::types::{PdfLine, PdfRect, TextItem};
 
 use analysis::calculate_font_stats_from_items;
+use baselines::Baselines;
 use classify::{format_list_item, is_caption_line, is_code_like, is_list_item};
 use convert::{
     merge_continuation_tables, to_markdown_from_lines_with_tables_and_images, ChartProseOrder,
@@ -979,6 +981,11 @@ fn rect_cluster_spans_band_boundary(
     let rows = crate::tables::detect_rects::highlight::PageRows::new(items, page);
 
     bands[..bands.len() - 1].iter().any(|&(_, b)| {
+        let far = items.iter().filter(|it| it.page == page && it.x + it.width / 2.0 > b);
+        let far: Vec<&TextItem> = far.collect();
+        // Cell-like far-side items, to be row-aligned with a cluster.
+        let mut far_rows = Baselines::default();
+        far.iter().filter(|it| it.width <= 150.0).for_each(|it| far_rows.add(it.y));
         // Y-ranges of clusters that individually indicate the split cuts a
         // table: either ruled on both sides of the boundary, or ending at
         // the boundary with cell-like text row-aligned beyond it.
@@ -1003,6 +1010,7 @@ fn rect_cluster_spans_band_boundary(
             }
             // Distinct row baselines of items inside the cluster bbox.
             let mut row_ys: Vec<f32> = Vec::new();
+            let mut seen = Baselines::default();
             for it in items {
                 let cx = it.x + it.width / 2.0;
                 if it.page == page
@@ -1010,27 +1018,16 @@ fn rect_cluster_spans_band_boundary(
                     && cx < bbox.2
                     && it.y >= bbox.1 - 2.0
                     && it.y <= bbox.3 + 2.0
-                    && !row_ys.iter().any(|&y| (y - it.y).abs() <= 2.0)
+                    && !seen.has(it.y)
                 {
+                    seen.add(it.y);
                     row_ys.push(it.y);
                 }
             }
             if row_ys.len() < 2 {
                 continue;
             }
-            // Cell-like far-side items row-aligned with the cluster.
-            let cell_like = |it: &&TextItem| it.width <= 150.0;
-            let far_aligned_rows = row_ys
-                .iter()
-                .filter(|&&y| {
-                    items.iter().any(|it| {
-                        it.page == page
-                            && it.x + it.width / 2.0 > b
-                            && cell_like(&it)
-                            && (it.y - y).abs() <= 2.0
-                    })
-                })
-                .count();
+            let far_aligned_rows = row_ys.iter().filter(|&&y| far_rows.has(y)).count();
             if far_aligned_rows >= 2 && far_aligned_rows * 2 >= row_ys.len() {
                 table_y_ranges.push(rows.extent_of_table(bbox));
             }
@@ -1041,10 +1038,6 @@ fn rect_cluster_spans_band_boundary(
         // The split is only wrong if the table rows account for most of the
         // far side. A figure legitimately spanning two text columns leaves
         // the majority of far-side text (column prose) outside its y-range.
-        let far: Vec<&TextItem> = items
-            .iter()
-            .filter(|it| it.page == page && it.x + it.width / 2.0 > b)
-            .collect();
         if far.is_empty() {
             return false;
         }
@@ -3468,6 +3461,7 @@ mod tests {
             items.push(make_item_w(110.0, y, 80.0, 1)); // label cells
             items.push(make_item_w(340.0, y, 30.0, 1)); // borderless column
         }
+        items.extend((0..8).map(|at| make_item_w(110.0 + 20.0 * at as f32, 602.0, 9.0, 1))); // one more row
         assert!(rect_cluster_spans_band_boundary(
             &items,
             &rects,
