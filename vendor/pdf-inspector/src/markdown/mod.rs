@@ -1310,6 +1310,10 @@ pub struct MarkdownOptions {
     /// Find tables of data. Without it text that stands in columns stays
     /// text, and only a table of contents is found.
     pub data_tables: bool,
+    /// Look at the rectangles for the tables they draw and for nothing else:
+    /// not for charts, not for the columns of the page, and not as a sign
+    /// that a table without rules is none.
+    pub rects_only_for_tables: bool,
     /// Keep the page's own `*`, `#`, backtick and `<` characters apart from
     /// the markup the renderer writes. Set only by
     /// [`to_marked_markdown_from_items_with_rects_and_page_count`], which
@@ -1348,6 +1352,7 @@ impl Default for MarkdownOptions {
             include_page_numbers: false,
             strip_headers_footers: true,
             data_tables: true,
+            rects_only_for_tables: false,
             mark_literals: false,
         }
     }
@@ -1685,9 +1690,10 @@ fn convert_items_with_rects_lines_and_table_output(
 
     // Chart regions per page: their text must not steer column detection
     // during line grouping (it fills the gutter and fuses two-column lines).
+    let rects_beside_tables = if options.rects_only_for_tables { &[] } else { rects };
     let page_chart_map = precomputed_chart_regions
         .cloned()
-        .unwrap_or_else(|| chart_regions_by_page(&text_items, rects, pdf_lines));
+        .unwrap_or_else(|| chart_regions_by_page(&text_items, rects_beside_tables, pdf_lines));
 
     let mut pages: Vec<u32> = page_groups.keys().copied().collect();
     pages.sort();
@@ -1762,7 +1768,7 @@ fn convert_items_with_rects_lines_and_table_output(
         // when the text gap is too narrow for split_side_by_side to detect
         // (e.g. calendars with left/right month columns ~10pt apart).
         if bands.is_empty() {
-            bands = split_from_hint_regions(&page_items, rects, page);
+            bands = split_from_hint_regions(&page_items, rects_beside_tables, page);
             // Only track hint-derived splits for non-table line grouping.
             // split_side_by_side splits already scope table detection and
             // their non-table items should flow through normal line grouping.
@@ -2028,7 +2034,8 @@ fn convert_items_with_rects_lines_and_table_output(
             // 4. Column-based table detection for borderless tabular layouts.
             let band_has_tables = (0..band_items.len())
                 .any(|idx| text_item(idx).is_some_and(|idx| table_output.items.contains(&idx)));
-            let has_structural_elements = band_rects.len() >= 6 || band_lines.len() >= 4;
+            let has_structural_elements =
+                (!options.rects_only_for_tables && band_rects.len() >= 6) || band_lines.len() >= 4;
             if !band_has_tables && !has_structural_elements {
                 if let Some(table) = crate::tables::try_build_table_from_columns(band_items, page) {
                     table_output.record(page, &table, chart_prose_order, text_item);
@@ -2728,8 +2735,7 @@ mod tests {
             let cells = rows.iter().enumerate().flat_map(|(row, cells)| {
                 let y = 700.0 - 14.0 * row as f32;
                 cells.split('|').zip([72.0, 122.0, 372.0]).map(move |(text, x)| {
-                    let item = make_item_w(x, y, 5.0 * text.len() as f32, 1);
-                    TextItem { text: text.into(), ..item }
+                    TextItem { text: text.into(), ..make_item_w(x, y, 5.0 * text.len() as f32, 1) }
                 })
             });
             let options = MarkdownOptions { data_tables, ..Default::default() };
@@ -2738,10 +2744,25 @@ mod tests {
         let data = ["No.|Grain|Tonnes", "12|Oats|125.1", "13|Rye|98.4", "14|Barley|77.0", "15|Wheat|340.9"];
         assert!(render(data, true).contains("|12|Oats|125.1|\n"), "a table");
         assert_eq!(render(data, false).trim(), data.join(" ").replace('|', " "), "its text");
-
-        let contents = ["1|Aims .......|3", "2|Methods ....|7", "3|Results ....|12", "4|Sources ....|21", "5|Index ......|30"];
-        let list = render(contents, false);
+        let list = render(["1|Aims .......|3", "2|Methods ....|7", "3|Results ....|12", "4|Sources ....|21", "5|Index ......|30"], false);
         assert!(list.starts_with("1 Aims .......\t3\n2 Methods ....\t7\n"), "{list}");
+    }
+
+    #[test]
+    fn boxes_are_a_sign_against_a_table_unless_they_are_only_for_tables() {
+        let cells = (0..50u8).map(|at| (at / 5, at % 5)).map(|(row, column)| TextItem {
+            text: format!("{}.{column}", 11 + 7 * row),
+            // Of two sizes, and only the last of the searches takes them together.
+            font_size: if (3 * row + column) % 4 < 2 { 10.0 } else { 9.0 },
+            ..make_item_w(72.0 + 90.0 * f32::from(column), 700.0 - 16.0 * f32::from(row), 30.0, 1)
+        });
+        let boxes = [0.0, 20.0, 40.0, 60.0, 80.0, 100.0]
+            .map(|x| PdfRect { x, y: 40.0, width: 8.0, height: 8.0, page: 1 });
+        for rects_only_for_tables in [false, true] {
+            let options = MarkdownOptions { rects_only_for_tables, ..Default::default() };
+            let text = to_markdown_from_items_with_rects(cells.clone().collect(), options, &boxes);
+            assert_eq!(text.contains('|'), rects_only_for_tables, "{text}");
+        }
     }
 
     #[test]
