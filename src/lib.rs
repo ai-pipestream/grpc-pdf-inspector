@@ -28,6 +28,7 @@ pub mod document_fold;
 pub mod emphasis;
 pub mod frame;
 pub mod furniture;
+pub mod idle_trim;
 pub mod limits;
 pub mod literal;
 pub mod logging;

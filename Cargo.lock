@@ -532,6 +532,7 @@ dependencies = [
 name = "grpc-pdf-inspector"
 version = "0.2.0"
 dependencies = [
+ "libc",
  "log",
  "lopdf 0.48.0",
  "pdf-inspector",

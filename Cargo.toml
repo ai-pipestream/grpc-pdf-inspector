@@ -43,6 +43,11 @@ tonic-health = "0.14.9"
 tonic-prost = "0.14.9"
 tonic-reflection = "0.14.9"
 
+# `malloc_trim`, which hands unused memory back (src/idle_trim.rs). Already in
+# the graph under tokio.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # Tests author every PDF fixture in memory with the same library the
 # metadata pass reads with; nothing binary is committed.
@@ -50,4 +55,5 @@ tokio-stream = { version = "0.1.19", features = ["net"] }
 
 [lints.rust]
 missing_docs = "warn"
-unsafe_code = "forbid"
+# Denied, not forbidden: src/idle_trim.rs calls malloc_trim.
+unsafe_code = "deny"

@@ -14,7 +14,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tonic::transport::Server;
+use tonic::transport::server::TcpIncoming;
 
+use grpc_pdf_inspector::idle_trim;
 use grpc_pdf_inspector::limits::{InvalidLimit, Limits, ServerSettings};
 use grpc_pdf_inspector::logging;
 use grpc_pdf_inspector::metrics::{self, Metrics};
@@ -55,6 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let level = logging::level_from_vars(|name| std::env::var(name).ok())
         .unwrap_or_else(|error| refuse(error));
     logging::install(level)?;
+    idle_trim::start()?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -99,16 +102,21 @@ async fn serve(limits: Limits, settings: ServerSettings) -> Result<(), Box<dyn s
 
     let window = settings.window_bytes;
 
+    // Bound before the line below, which is what a script waits for. The
+    // server's own options for a connection hold only for a port it binds.
+    let incoming = TcpIncoming::bind(addr)?
+        .with_nodelay(Some(true))
+        .with_keepalive(Some(Duration::from_secs(60)));
+
     eprintln!(
-        "grpc-pdf-inspector listening on {addr} (http2 window {window} bytes, \
+        "grpc-pdf-inspector listening on {} (http2 window {window} bytes, \
          max upload {} MiB, max concurrent parses {})",
+        incoming.local_addr()?,
         limits.max_document_bytes / grpc_pdf_inspector::limits::MIB,
         limits.max_concurrent_parses,
     );
 
     Server::builder()
-        .tcp_nodelay(true)
-        .tcp_keepalive(Some(Duration::from_secs(60)))
         .http2_keepalive_interval(Some(Duration::from_secs(30)))
         .http2_keepalive_timeout(Some(Duration::from_secs(10)))
         .initial_stream_window_size(window)
@@ -117,7 +125,7 @@ async fn serve(limits: Limits, settings: ServerSettings) -> Result<(), Box<dyn s
         .add_service(health_service)
         .add_service(reflection)
         .add_service(pdf)
-        .serve_with_shutdown(addr, shutdown_signal())
+        .serve_with_incoming_shutdown(incoming, shutdown_signal())
         .await?;
 
     println!("{}", counters.snapshot());
