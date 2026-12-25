@@ -308,6 +308,11 @@ grpcurl -plaintext localhost:50067 list
 grpcurl -plaintext localhost:50067 grpc.health.v1.Health/Check
 ```
 
+A server whose work is done hands unused heap memory back: after the first
+second that used almost no processor time it trims its heap once
+(`src/idle_trim.rs`). One that stays busy is left alone. This needs glibc, as
+in the image.
+
 ## Web demo
 
 `demos/node-client` is a dependency-light Node viewer: it POSTs a PDF and
