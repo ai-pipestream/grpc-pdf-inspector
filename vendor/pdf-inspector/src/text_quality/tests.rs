@@ -1,9 +1,11 @@
 //! Pages that read well and have something odd on them, beside pages that do
 //! not read at all.
 
+use std::collections::BTreeSet;
+
 use super::formula::is_formula;
 use super::{
-    analyze_text_quality, detect_encoding_issues, is_garbage_text, SymbolSoupStats,
+    analyze_text_quality, detect_encoding_issues, is_garbage_text, is_rare_symbol, SymbolSoupStats,
     SYMBOL_SOUP_SHARE,
 };
 use crate::types::{ItemType, TextItem};
@@ -310,7 +312,10 @@ fn a_formula_has_its_signs_where_they_mean_something() {
         "!|5|&1!=3²!*2",
         "5~10",
         "3+.5*2^2",
-        "√1'000_000",
+        "5.*3^2",
+        "5!|3",
+        "5!%3",
+        "√1'000_000*2+1",
         "٥*٣+٢^٢",
         "1.5*10^3+/-0.2*10^3",
         "1.5*10^3+/−0.2*10^3",
@@ -321,6 +326,8 @@ fn a_formula_has_its_signs_where_they_mean_something() {
         "5$*3#+2",
         // With a blank to fill in, and broken at the end of a line.
         "3*?+_*2^2",
+        "5*?",
+        "5*_",
         "5+...*3^2=",
         "1*2+3^",
         // Set in Markdown and TeX.
@@ -332,11 +339,27 @@ fn a_formula_has_its_signs_where_they_mean_something() {
         r"\[1*2+3^4\]",
         r"&=1\*2+3\^4\\",
         r"$1$&$-2^3$\\",
+        "$≤5*3+2^4$",
+        "“1*2+3^4”",
+        "„1*2+3^4“",
+        "«1*2+3^4»",
+        "×1*2+3^4",
+        "÷1*2+3^4",
+        "·1*2+3^4",
+        "•1*2+3^4",
+        "1’000*3+2^4",
+        "10⁻³*2+5^4",
+        "5+□*3^2=8",
+        "5+☐*3^2=8",
+        "5+…*3^2=8",
         // Values with marks of footnotes.
         "0.45*#&",
         "0.45@*#",
         "(1,234^†$)",
         "12.5%*#$,",
+        "(5.2)*#&",
+        "<=-$5*#&",
+        "$-5*#&",
     ] {
         assert!(is_formula(word), "{word}");
     }
@@ -347,25 +370,49 @@ fn a_formula_has_its_signs_where_they_mean_something() {
         "+$#1*2^3",
         "+$$#1*2^3",
         "+!#3*2",
-        "$-#5",
-        "$+#5",
-        "#~$5",
-        "$!#5",
-        "$-*5",
+        "$-#5*2^4",
+        "$+#5*2^4",
+        "#~$5*2^4",
+        "$!#5*2^4",
+        "$-*5+3^2",
         "$*5+3^2",
-        "$?5",
-        "5!3",
-        "5!$3",
-        "5#3",
-        "5$3",
-        "5@3",
-        r"5\3",
+        "$?5*2^4",
+        "5!3*2^4",
+        "5!$3*2^4",
+        "5!'3*2^4",
+        "5#3*2^4",
+        "5$3*2^4",
+        "5@3*2^4",
+        r"5\3*2^4",
+        "0.45*#&$",
         "0.45*#&$@",
-        "5+_$3",
-        "{5}$3",
+        // No operator is between two values.
+        "!+0#",
+        "!!0#&",
+        "!5#&",
+        "!~5#",
+        "&1!!#",
+        "~!(12$)",
+        "+5-*#&",
+        "|5|*#&",
+        "5!,3#",
+        // Signs beyond ASCII have their places as well, or none.
+        "+$☃#1*2^3",
+        "+$💥#1*2^3",
+        "+$½#1*2^3",
+        "+$≤#1*2^3",
+        "+$→#1*2^3",
+        "5☃3*2^4",
+        "5*×3+2^4",
+        "5*°3+2^4",
+        "5*)3+2^4",
+        "5+_$3*2^4",
+        "{5}$3*2^4",
         "5*%3",
         "0.45*#\"",
-        "5+!",
+        "5*2+!",
+        "5*!/+3",
+        "5-/+3",
         "5=$=3",
         "+=",
         "![@]#",
@@ -374,25 +421,35 @@ fn a_formula_has_its_signs_where_they_mean_something() {
     ] {
         assert!(!is_formula(word), "{word}");
     }
-    // Each sign in the place of `_`, where it can stand and where it cannot.
+    // Each sign in the place of `_`, where it can stand and where it cannot, in
+    // front of an operator with a value behind it.
     for (signs, right, wrong) in [
-        ("*/^&", "5_3 5__3 5!_3 5%_3 5²_3 5_!3 5_=", "{_5} 5+_3 $_5"),
-        ("+-", "5_3 _5 5!_3 5*_3 5=_3 5_~3 $_5 5_=", "5_*3"),
-        ("%", "5_3 5_ 5!_3 5²_3 5_!3 5_*3", "_5 5+_3 $_5"),
+        (
+            "*/^&×÷·",
+            "5_3 5__3 5!_3 5%_3 5²_3 5_!3 5_=",
+            "{_5} 5+_3 $_5",
+        ),
+        ("+-−–±∓√¬", "5_3 _5 5!_3 5*_3 5=_3 5_~3 $_5 5_=", "5_*3"),
+        ("%°′″‰†‡", "5_3 5_ 5!_3 5²_3 5_!3 5_*3", "_5 5+_3 $_5"),
         (",;:", "5_3 5_ _5 5!_3 5²_3 5_!3 5_*3", "5+_3 $_5"),
-        ("<=>?", "5_3 5_ _5 5!_3 5*_3 5_*3 5_!3", "$_5"),
-        ("|", "5_3 5_ _5 5!_3 5*_3 5_*3 5_!3 $_5", "5*_*3"),
-        ("²√×−", "5_3 5_ _5 5!_3 5*_3 5_*3 5_!3 $_5", ""),
-        ("*#&$@^+~", "5#@_", ""),
+        ("<=>?≤≈→⁻₋⟂⤳⨯", "5_3 5_ _5 5!_3 5*_3 5_*3 5_!3", "$_5"),
+        ("|‖", "5_3 5_ _5 5!_3 5*_3 5_*3 5_!3 $_5", "5*_*3"),
+        ("!", "5_ _5 5_*3 5*_3 $_5 5²_ |5|_", "5_3"),
+        ("#€£¥", "5_ _5 5_*3 5*_3 5²_", "5_3 $_5"),
+        ("$", "5_ _5 5_*3 5*_3 5²_ $_5", "5_3 #_5"),
+        ("²½٣", "5_3 5_ _5 5!_ 5*_3 5_*3 5_! $_5", ""),
     ] {
         for sign in signs.chars().map(String::from) {
             for (words, is_right) in [(right, true), (wrong, false)] {
                 for word in words.split_whitespace() {
-                    let word = word.replace('_', &sign);
+                    let word = word.replace('_', &sign) + "-1";
                     assert_eq!(is_formula(&word), is_right, "{word}");
                 }
             }
         }
+    }
+    for mark in "*#&$@^+~†‡§¶".chars() {
+        assert!(is_formula(&format!("5#@{mark}")), "{mark}");
     }
 }
 
@@ -439,9 +496,34 @@ impl Any {
 fn what_the_rules_of_arithmetic_make_is_a_formula() {
     let mut any = Any(1);
     for _ in 0..5_000 {
-        let formula = any.formula(2);
+        let formula = format!("{}={}", any.formula(2), any.value(2));
         assert!(is_formula(&formula), "{formula}");
     }
+}
+
+/// The codes of a font without a map come in no order. Of the words of four
+/// signs and digits with three kinds of signs few are formulas by chance.
+#[test]
+fn few_words_of_any_signs_are_formulas() {
+    let signs: Vec<char> = "!#$%&'*+,.0123456789".chars().collect();
+    let count = signs.len();
+    let words = (0..count.pow(4)).map(|number| {
+        let digits = (0..4).map(|place| number / count.pow(place) % count);
+        digits.map(|digit| signs[digit]).collect::<Vec<char>>()
+    });
+    let (mut all, mut formulas) = (0, 0);
+    for word in words {
+        let kinds: BTreeSet<char> = (0..word.len())
+            .filter(|&at| is_rare_symbol(&word, at))
+            .map(|at| word[at])
+            .collect();
+        if kinds.len() > 2 {
+            all += 1;
+            formulas += usize::from(is_formula(&word.iter().collect::<String>()));
+        }
+    }
+    assert!(all > 10_000);
+    assert!(formulas * 100 < all * 8, "{formulas} of {all}");
 }
 
 #[test]
@@ -468,6 +550,23 @@ fn formulas_and_programs_are_no_words_of_signs() {
         let page = [&[PROSE, PROSE], [sound; 80].as_slice()].concat();
         assert!(!needs_ocr(&page), "{sound}");
         assert!(soup_share(&page.join(" ")) >= SYMBOL_SOUP_SHARE, "{sound}");
+    }
+}
+
+#[test]
+fn signs_around_one_number_and_signs_in_no_order_are_soup() {
+    for soup in [
+        "!+0#",
+        "!!0#&",
+        "!5#&",
+        "!~5#",
+        "&1!!#",
+        "+$#1*2^3",
+        "+$☃#1*2^3",
+        "+$½#1*2^3",
+    ] {
+        let page = [&[PROSE, PROSE], [soup; 80].as_slice()].concat();
+        assert!(needs_ocr(&page), "{soup}");
     }
 }
 
