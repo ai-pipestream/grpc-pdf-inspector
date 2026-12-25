@@ -232,21 +232,26 @@ fn runs_that_do_not_touch_are_no_word() {
     assert!(garbled(&runs));
 }
 
-/// Codes of two letters are no words, whether spaces part them or gaps do.
+/// Codes of two letters are no words, whether spaces part them or gaps do. The
+/// letters are 10 points high, and a space is as wide as in one style.
 #[test]
 fn a_gap_parts_words_like_a_space() {
-    let letters = garbled(PROSE).replace(|ch: char| !ch.is_ascii_alphabetic(), "");
-    let codes = pieces(&letters, 2);
-    assert!(!needs_ocr(&[&codes.join(" ")]));
-    let garbled = |gap: f32| {
-        let mut runs = line(&codes, gap);
-        runs.iter_mut()
-            .step_by(2)
-            .for_each(|run| run.is_bold = true);
-        analyze_text_quality(&runs).has_encoding_issues
-    };
-    assert!(!garbled(2.0));
-    assert!(garbled(0.0), "they touch, so nobody sees two codes");
+    let small = garbled(PROSE).to_lowercase();
+    let small = small.replace(|ch: char| !ch.is_ascii_lowercase(), "");
+    for (letters, widest) in [(small.to_uppercase(), 0.8), (small, 1.3)] {
+        let codes = pieces(&letters, 2);
+        assert!(!needs_ocr(&[&codes.join(" ")]));
+        let garbled = |gap: f32| {
+            let mut runs = line(&codes, gap);
+            runs.iter_mut()
+                .step_by(2)
+                .for_each(|run| run.is_bold = true);
+            analyze_text_quality(&runs).has_encoding_issues
+        };
+        assert!(garbled(0.0), "they touch, so nobody sees two codes");
+        assert!(garbled(widest - 0.1), "{widest}");
+        assert!(!garbled(widest + 0.1), "{widest}");
+    }
 }
 
 #[test]

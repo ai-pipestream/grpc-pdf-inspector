@@ -26,6 +26,7 @@
 //! - **Symbol soup on the page's runs**: glyph codes passed through as low
 //!   ASCII, so a page of prose reads as `!"#$%&` ([`SymbolSoupStats`]).
 
+use crate::extractor::word_gap::widest_in_a_word;
 use crate::types::{ItemType, TextItem};
 use crate::{add_ocr_reason, OCR_REASON_SUSPECTED_GARBLED_TEXT};
 use std::borrow::Cow;
@@ -527,15 +528,14 @@ enum TextSpanIssueKind {
 }
 
 /// Whether `next` goes on where `last` ended, so that one word may stand in
-/// both. Runs of one style are one run by now, with a space for each gap that
-/// is wider than this, so a gap parts two words of two styles as well.
+/// both. Runs of one style are one run by now, with a space for each wider
+/// gap, and the same gap parts two words of two styles.
 fn goes_on(last: &TextItem, next: &TextItem) -> bool {
-    const WIDEST_GAP: f32 = 0.13;
     let size = last.font_size.max(next.font_size);
     last.page == next.page
         && (next.y - last.y).abs() <= size * 0.5
         && next.x >= last.x
-        && next.x - (last.x + last.width) <= size * WIDEST_GAP
+        && next.x - (last.x + last.width) <= size * widest_in_a_word(&last.text, &next.text)
 }
 
 /// The texts of runs, those that touch as one, and the page of each.
