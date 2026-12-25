@@ -522,16 +522,16 @@ draw their tables with `+---+`, programs and equations.
   garbled, even when they are of the kinds that lead from one text to the
   next. What is asked of a run by itself (signs that are most of it, lost
   characters, marks of a wrong encoding) is asked as before.
-- *Patches* `657e052`, `f30323b`, `5aa4667` and `268d500`: such a word is spared
-  when it is a formula, what a line has of one, or a number with marks of
-  footnotes (`src/text_quality/formula.rs`). Each number and each operator is
-  where one can stand, and an operator is between two values: `1*2+3^4`,
-  `1+~!2`, `|12|+|34|*|56|` and `0.45*#&` are, `![@]#`, `!9"5&`, `+$#1*2^3` and
-  `!+0#` are not. Of the 38,121 such words on pages whose fonts decode to
-  nothing 0.6 per cent pass for one (2.4 before the last of the four), and the
-  verdict on each of 41,000 pages is the same with and without the last two.
-  Brackets and the signs of comparisons are no kinds of sign, because programs
-  put them together (`<=>`).
+- *Patches* `657e052`, `f30323b`, `5aa4667`, `268d500` and `93af6dd`: such a word
+  is spared when it is a formula, what a line has of one, or a number with what
+  can be beside it and marks of footnotes (`src/text_quality/formula.rs`). Each
+  number and each operator is where one can stand, and an operator is between
+  two values: `1*2+3^4`, `1+~!2`, `|12|+|34|*|56|`, `0.45*#&` and `5!*#` are,
+  `![@]#`, `!9"5&`, `+$#1*2^3`, `!+0#` and `+,,0$#` are not. Of the 38,121 such
+  words on pages whose fonts decode to nothing 0.8 per cent pass for one, and
+  the verdict on each of 41,000 pages is the same with and without the last
+  three. Brackets and the signs of comparisons are no kinds of sign, because
+  programs put them together (`<=>`).
 - *Patch* `e1115ca`: two runs touch when the gap between them is one that the
   extraction writes no space for. Both ask `src/extractor/word_gap.rs`: 0.13 of
   the letters' size between two small letters, 0.25 before a mark that closes
