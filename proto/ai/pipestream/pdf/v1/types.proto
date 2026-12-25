@@ -1447,7 +1447,6 @@ message ServerLimits {
   // it the call fails with DEADLINE_EXCEEDED. The upload has a shorter
   // budget of its own inside this one, a minute by default, and also fails
   // with DEADLINE_EXCEEDED. A caller's own shorter deadline ends the call
-  // sooner, with the same code and a message that says so, and so does a
-  // caller that cancels.
+  // sooner, with the same code and a message that says so.
   uint64 max_parse_seconds = 6;
 }
