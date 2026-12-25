@@ -71,6 +71,9 @@ async fn start(limits: Limits) -> Harness {
 async fn connect(addr: SocketAddr) -> PdfParseServiceClient<Untimed> {
     let socket = tokio::net::TcpStream::connect(addr).await.expect("connect");
     let (sender, connection) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+        // The default would take a whole document from a reader that stopped.
+        .initial_stream_window_size(65_535)
+        .initial_connection_window_size(65_535)
         .handshake(TokioIo::new(socket))
         .await
         .expect("handshake");
@@ -164,14 +167,25 @@ async fn a_parse_ends_at_its_callers_deadline() {
     assert_eq!(whole.pages, PAGES as usize);
     assert_eq!(harness.metrics.snapshot().caller_deadlines_passed, 0);
 
-    let third = whole.opened + (whole.total - whole.opened) / 3;
-    let timeout = format!("{}m", third.as_millis());
-    let cut = call(&harness, frames, true, Some(&timeout)).await;
+    // How long the upload and the parse take changes from call to call, so the
+    // time given is moved until it ends between the two.
+    let (mut low, mut high) = (whole.opened, whole.total);
+    let cut = loop {
+        assert!(high - low > Duration::from_millis(1), "no call was cut off");
+        let timeout = low + (high - low) / 3;
+        let header = format!("{}u", timeout.as_micros());
+        let ended = call(&harness, frames.clone(), true, Some(&header)).await;
+        match &ended.outcome {
+            Ok(()) => high = timeout,
+            Err(status) if status.message().ends_with("during the parse") => break ended,
+            Err(_) => low = timeout,
+        }
+    };
     assert_passed(&cut, "during the parse");
     assert!(cut.pages < PAGES as usize, "every page came");
     let counted = harness.metrics.snapshot();
-    assert_eq!(counted.caller_deadlines_passed, 1, "{counted}");
-    assert_eq!((counted.parses_succeeded, counted.parses_failed), (1, 1));
+    assert_eq!(counted.parses_failed, 1, "{counted}");
+    assert!(counted.caller_deadlines_passed >= 1, "{counted}");
 }
 
 #[tokio::test]
@@ -235,4 +249,68 @@ async fn a_timeout_that_is_none_is_refused() {
     let status = ended.outcome.expect_err("not a gRPC timeout");
     assert_eq!(status.code(), Code::InvalidArgument, "{status:?}");
     assert!(status.message().contains("grpc-timeout"), "{status:?}");
+}
+
+/// Read to the first page.
+async fn until_a_page(stream: &mut tonic::Streaming<pb::ParsePdfResponse>) {
+    while let Some(response) = stream.message().await.expect("an event") {
+        if let Some(pb::parse_pdf_response::Event::Page(_)) = response.event {
+            return;
+        }
+    }
+    panic!("no page came");
+}
+
+/// The parser waits for a reader that has stopped, but no longer than the
+/// caller does. The slot is free then, and the reader finds the reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reader_that_stopped_holds_the_slot_no_longer_than_its_deadline() {
+    let harness = start(Limits {
+        max_concurrent_parses: 1,
+        ..Limits::default()
+    })
+    .await;
+    let large = common::text_pdf(600, 600, "stopped-marker");
+    // The time to the first page says how long the parser needs here before it
+    // has something to wait with.
+    let started = Instant::now();
+    let mut request = Request::new(tokio_stream::iter(vec![options(), chunk(&large)]));
+    let mut measured = harness.client.clone().parse_pdf(request).await;
+    until_a_page(measured.as_mut().expect("the parse starts").get_mut()).await;
+    let timeout = started.elapsed() * 2 + Duration::from_secs(1);
+    drop(measured);
+
+    request = Request::new(tokio_stream::iter(vec![options(), chunk(&large)]));
+    let header = format!("{}m", timeout.as_millis());
+    let header = header.parse().expect("a header value");
+    request.metadata_mut().insert("grpc-timeout", header);
+    let started = Instant::now();
+    let mut stopped = harness.client.clone().parse_pdf(request).await;
+    let stream = stopped.as_mut().expect("the parse starts").get_mut();
+    until_a_page(stream).await;
+
+    // Without a deadline of its own: it waits for the slot.
+    let pdf = common::text_pdf(2, 20, "next-marker");
+    let next = call(&harness, vec![options(), chunk(&pdf)], true, None).await;
+    next.outcome.expect("the slot is free");
+    let held = started.elapsed();
+    let most = timeout + Duration::from_secs(15);
+    assert!(held < most, "held {held:?}, deadline {timeout:?}");
+    let counted = harness.metrics.snapshot();
+    assert_eq!(counted.caller_deadlines_passed, 1, "{counted}");
+    // The one that measured hung up.
+    assert_eq!((counted.parses_succeeded, counted.parses_failed), (1, 2));
+
+    let status = loop {
+        match stream.message().await {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the stream ended as if it were whole"),
+            Err(status) => break status,
+        }
+    };
+    assert_eq!(status.code(), Code::DeadlineExceeded, "{status:?}");
+    assert_eq!(
+        status.message(),
+        "the call's deadline passed during the parse"
+    );
 }

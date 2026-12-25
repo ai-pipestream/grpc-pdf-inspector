@@ -344,10 +344,12 @@ impl pb::pdf_parse_service_server::PdfParseService for PdfGrpc {
         // between pages, so a pathological document cannot hold a slot past
         // its budget or past its caller.
         let cancel = Arc::new(AtomicBool::new(false));
+        // Which of the two deadlines ends the parse is known before it starts.
+        let (ends, callers) = call.or(deadline);
         let guard = self
             .limits
             .parse_guard()
-            .with_deadline(call.at().map_or(deadline, |at| deadline.min(at.into_std())))
+            .with_deadline(ends)
             .with_cancel(Arc::clone(&cancel));
 
         self.metrics.parse_started();
@@ -357,7 +359,7 @@ impl pb::pdf_parse_service_server::PdfParseService for PdfGrpc {
 
         let consumer_stall = self.consumer_stall;
         let mut handle = tokio::task::spawn_blocking(move || {
-            let sink = Sink::new(tx, consumer_stall);
+            let sink = Sink::new(tx, consumer_stall).with_deadline(ends);
             parse::run_guarded(&bytes, &options, &metrics, &sink, &guard)
         });
 
@@ -391,7 +393,7 @@ impl pb::pdf_parse_service_server::PdfParseService for PdfGrpc {
                     None
                 }
                 Ok(Outcome::Failed(status))
-                    if status.code() == Code::DeadlineExceeded && call.passed() =>
+                    if status.code() == Code::DeadlineExceeded && callers =>
                 {
                     metrics.parse_failed();
                     metrics.deadline_passed();
@@ -456,12 +458,10 @@ impl PdfGrpc {
         during: &str,
         work: impl Future<Output = Result<T, Status>>,
     ) -> Result<T, Status> {
-        let done = call.bound(during, work).await;
-        if matches!(&done, Err(status) if status.code() == Code::DeadlineExceeded) && call.passed()
-        {
+        call.bound(during, work).await.unwrap_or_else(|passed| {
             self.metrics.deadline_passed();
-        }
-        done
+            Err(passed)
+        })
     }
 
     /// Drain the request stream into one buffer, enforcing the upload cap.

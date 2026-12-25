@@ -183,6 +183,7 @@ mod tests {
         metrics.page_emitted(512);
         metrics.page_emitted(256);
         metrics.parse_succeeded();
+        metrics.deadline_passed();
 
         let snapshot = metrics.snapshot();
         assert_eq!(snapshot.parses_started, 1);
@@ -190,10 +191,12 @@ mod tests {
         assert_eq!(snapshot.markdown_bytes_emitted, 768);
         assert_eq!(snapshot.parses_failed, 0);
         assert_eq!(snapshot.parser_passes, 2);
+        assert_eq!(snapshot.caller_deadlines_passed, 1);
 
         let line = snapshot.to_string();
         assert!(line.contains("pages_emitted=2"), "{line}");
         assert!(line.contains("parses_failed=0"), "{line}");
         assert!(line.contains("parser_passes=2"), "{line}");
+        assert!(line.contains("caller_deadlines_passed=1"), "{line}");
     }
 }

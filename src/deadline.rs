@@ -87,10 +87,14 @@ impl CallDeadline {
         })
     }
 
-    /// The instant the caller stops waiting, if it set one.
+    /// The earlier of this and the server's own deadline for the call, and
+    /// whether that is the caller's.
     #[must_use]
-    pub fn at(&self) -> Option<Instant> {
-        self.at
+    pub fn or(&self, own: std::time::Instant) -> (std::time::Instant, bool) {
+        match self.at.map(Instant::into_std) {
+            Some(at) if at <= own => (at, true),
+            _ => (own, false),
+        }
     }
 
     /// Whether the call is as good as over: its deadline has passed, or is so
@@ -115,20 +119,20 @@ impl CallDeadline {
     ///
     /// # Errors
     ///
-    /// `DEADLINE_EXCEEDED` saying the deadline passed `during`, or whatever
-    /// `work` failed with.
+    /// `DEADLINE_EXCEEDED` saying the deadline passed `during`. What `work` made
+    /// of it, an error of its own included, is inside.
     pub async fn bound<T>(
         &self,
         during: &str,
         work: impl Future<Output = Result<T, Status>>,
-    ) -> Result<T, Status> {
+    ) -> Result<Result<T, Status>, Status> {
         let Some(limit) = self.limit() else {
-            return work.await;
+            return Ok(work.await);
         };
         // The clock is asked again: `work` that is ready at once, with an error
         // of its own perhaps, is polled before the timer.
         match tokio::time::timeout_at(limit, work).await {
-            Ok(done) if Instant::now() < limit => done,
+            Ok(done) if Instant::now() < limit => Ok(done),
             _ => Err(self.exceeded(during)),
         }
     }
@@ -213,7 +217,24 @@ mod tests {
     #[test]
     fn the_longest_timeout_can_be_added_to_now() {
         let deadline = CallDeadline::of(&request("99999999H")).expect("a timeout");
-        assert!(deadline.at().expect("a deadline") > Instant::now());
+        assert!(deadline.at.expect("a deadline") > Instant::now());
+    }
+
+    /// Also when the two are so near that the call is answered already.
+    #[test]
+    fn the_deadline_that_comes_first_is_the_one_that_ended_the_parse() {
+        let now = Instant::now();
+        let call = CallDeadline {
+            at: Some(now + Duration::from_millis(3)),
+            early: Duration::from_millis(5),
+        };
+        assert!(call.passed());
+        let at = |millis| now.into_std() + Duration::from_millis(millis);
+        assert_eq!(call.or(at(2)), (at(2), false));
+        assert_eq!(call.or(at(3)), (at(3), true));
+        assert_eq!(call.or(at(4)), (at(3), true));
+        let none = CallDeadline::of(&Request::new(())).expect("no timeout");
+        assert_eq!(none.or(at(2)), (at(2), false));
     }
 
     /// A request with this timeout.
@@ -259,6 +280,6 @@ mod tests {
         let request = note_arrival(request("1S")).expect("an arrival");
         tokio::time::advance(Duration::from_millis(400)).await;
         let deadline = CallDeadline::of(&request).expect("a timeout");
-        assert_eq!(deadline.at(), Some(arrived + Duration::from_secs(1)));
+        assert_eq!(deadline.at, Some(arrived + Duration::from_secs(1)));
     }
 }

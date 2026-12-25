@@ -70,16 +70,16 @@
 //! conversion happens here, at the library boundary, and nowhere else.
 
 use std::collections::{BTreeMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use pdf_inspector::{Interrupt, MarkdownOptions, ParseGuard, PdfOptions, PdfType, ProcessMode};
-use tokio::sync::mpsc;
 use tonic::Status;
 
 use crate::document_fold::DocumentFold;
 use crate::furniture;
 use crate::metrics::Metrics;
 use crate::proto::v1 as pb;
+pub use crate::sink::Sink;
 use crate::spans;
 use crate::structure;
 use crate::table_evidence;
@@ -98,7 +98,7 @@ pub enum Outcome {
 }
 
 /// Internal control flow: either the client is gone or the call has failed.
-enum Abort {
+pub(crate) enum Abort {
     /// The client hung up.
     Gone,
     /// The call must end with this status.
@@ -108,65 +108,6 @@ enum Abort {
 impl From<Status> for Abort {
     fn from(status: Status) -> Self {
         Self::Failed(Box::new(status))
-    }
-}
-
-/// The outbound half of a response stream, usable from a blocking thread.
-///
-/// Backpressure lives here. The fast path is a non-blocking `try_send`; only a
-/// consumer that is genuinely behind reaches the waiting path, and that wait
-/// is bounded, because a client that has stopped reading altogether would
-/// otherwise pin a blocking-pool thread forever. A wait that runs out fails
-/// the call with `ABORTED`; only a reader that hung up ends it in silence.
-pub struct Sink {
-    /// The channel feeding the tonic response stream.
-    tx: mpsc::Sender<Result<pb::ParsePdfResponse, Status>>,
-    /// How long to wait on a full channel before giving the call up.
-    stall: Duration,
-}
-
-impl Sink {
-    /// Wrap a response channel.
-    #[must_use]
-    pub fn new(tx: mpsc::Sender<Result<pb::ParsePdfResponse, Status>>, stall: Duration) -> Self {
-        Self { tx, stall }
-    }
-
-    /// Put one event on the wire, waiting for the client if the channel is
-    /// full.
-    fn send(&self, event: pb::parse_pdf_response::Event) -> Result<(), Abort> {
-        let message = Ok(pb::ParsePdfResponse { event: Some(event) });
-        let message = match self.tx.try_send(message) {
-            Ok(()) => return Ok(()),
-            Err(mpsc::error::TrySendError::Closed(_)) => return Err(Abort::Gone),
-            Err(mpsc::error::TrySendError::Full(message)) => message,
-        };
-        // Inside `spawn_blocking` there is always a runtime handle. Without
-        // one there is no way to wait for the reader, and saying nothing
-        // would end the stream as if it were complete, so the call fails.
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return Err(Status::internal(
-                "the response channel is full and there is no runtime to wait for the reader on,                  which is a bug in grpc-pdf-inspector",
-            )
-            .into());
-        };
-        match runtime.block_on(self.tx.send_timeout(message, self.stall)) {
-            Ok(()) => Ok(()),
-            // The reader hung up. Nobody is left to tell, and silence is the
-            // right answer to nobody.
-            Err(mpsc::error::SendTimeoutError::Closed(_)) => Err(Abort::Gone),
-            // The reader is still connected and has taken nothing for the
-            // whole stall window. That is not the same thing as gone: it may
-            // be back-pressured by its own consumer, and a stream that ended
-            // here without a word would read to it as a complete document
-            // with pages missing. The thread is freed either way; the call
-            // ends with a status the reader finds when it reads again.
-            Err(mpsc::error::SendTimeoutError::Timeout(_)) => Err(Status::aborted(format!(
-                "the reader took no event for {:?}, so the parse was stopped with pages                  undelivered; the events already sent are valid but the document is incomplete",
-                self.stall
-            ))
-            .into()),
-        }
     }
 }
 
@@ -1404,11 +1345,7 @@ fn check(guard: &ParseGuard) -> Result<(), Abort> {
 fn interrupted(guard: &ParseGuard, why: Interrupt) -> Abort {
     match why {
         Interrupt::Cancelled => Abort::Gone,
-        Interrupt::Deadline => Status::deadline_exceeded(
-            "the parse ran past its time budget; raise GRPC_PDF_MAX_PARSE_SECONDS if the \
-             document genuinely needs longer",
-        )
-        .into(),
+        Interrupt::Deadline => out_of_time().into(),
         Interrupt::DecompressionLimit => Status::resource_exhausted(format!(
             "the document inflates past its decompression limits: a stream past {} bytes, or \
              one read past {} bytes in all; raise GRPC_PDF_MAX_STREAM_BYTES or \
@@ -1417,6 +1354,14 @@ fn interrupted(guard: &ParseGuard, why: Interrupt) -> Abort {
         ))
         .into(),
     }
+}
+
+/// The call's deadline passed.
+pub(crate) fn out_of_time() -> Status {
+    Status::deadline_exceeded(
+        "the parse ran past its time budget; raise GRPC_PDF_MAX_PARSE_SECONDS if the \
+         document genuinely needs longer",
+    )
 }
 
 /// Map a library error onto the fleet's status codes.

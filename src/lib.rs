@@ -40,6 +40,7 @@ pub mod parse;
 pub mod proto;
 pub mod rendered_table;
 pub mod service;
+mod sink;
 pub mod spans;
 pub mod structure;
 pub mod table_evidence;

@@ -14,7 +14,7 @@
 mod common;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use grpc_pdf_inspector::limits::Limits;
 use grpc_pdf_inspector::metrics::Metrics;
@@ -78,6 +78,26 @@ async fn a_reader_that_stalls_fails_the_parse() {
         first.event,
         Some(pb::parse_pdf_response::Event::Info(_))
     ));
+}
+
+/// The deadline of the call ends the wait too, and by its own name.
+#[tokio::test]
+async fn a_reader_that_stalls_is_waited_for_until_the_deadline() {
+    let (tx, _rx) = mpsc::channel(1);
+    let pdf = common::text_pdf(8, 40, "stall-marker");
+    let started = Instant::now();
+    let outcome = tokio::task::spawn_blocking(move || {
+        let sink = Sink::new(tx, Duration::from_secs(20))
+            .with_deadline(Instant::now() + Duration::from_millis(200));
+        parse::run(&pdf, &pb::PdfOptions::default(), &Metrics::new(), &sink)
+    })
+    .await
+    .expect("the parser does not panic");
+    let Outcome::Failed(status) = outcome else {
+        panic!("the parse ended as {outcome:?}");
+    };
+    assert_eq!(status.code(), Code::DeadlineExceeded, "{status:?}");
+    assert!(started.elapsed() < Duration::from_secs(15), "it waited on");
 }
 
 #[tokio::test]
