@@ -65,6 +65,9 @@ has one cell, and no word is in two of them.
   can some diagrams, formulas and programs.
 - Rows of words in one drawn box, without a line or a wide space between them,
   are one cell.
-- Two tables that stand side by side in one frame can be one.
+- Two tables that stand side by side can be one: in one frame, or when each has
+  a caption and their lines are 4 points apart or less.
+- A column with nothing but `*` in it is read as marks of the numbers before it,
+  also where the sign stands for a value that is missing.
 - How near two lines have to be to be one is told in points. On a page whose
   letters are smaller than about 2 points two of its lines can be read as one.
