@@ -515,12 +515,13 @@ draw their tables with `+---+`, programs and equations.
   language and fewer than one in ten of its words has a sign between two
   letters. A dollar between letters is a lost space only where different
   words stand before it.
-- *Patch* `4a056f4`: a page gets the same verdict however its text is cut
-  into runs. Runs that touch are read as one text where words and letters are
-  asked for. A word of signs alone with three kinds of rare sign or more is
-  broken like one that has a sign between two letters. A page of nothing but
-  signs is garbled, even when they are of the kinds that lead from one text to
-  the next.
+- *Patch* `4a056f4`: the words and letters of a page are the same however its
+  text is cut into runs, because runs that touch are read as one text for
+  them. A word of signs alone with three kinds of rare sign or more is broken
+  like one that has a sign between two letters. A page of nothing but signs is
+  garbled, even when they are of the kinds that lead from one text to the
+  next. What is asked of a run by itself (signs that are most of it, lost
+  characters, marks of a wrong encoding) is asked as before.
 - *Measured* in what the service sends, with the patch below: pages called
   garbled went from 14 to 7 of 503 (ParseBench), from 59 to 29 of 4,999
   (DocLayNet's test pages), from 203 to 49 of 29,614 (its training pages),
