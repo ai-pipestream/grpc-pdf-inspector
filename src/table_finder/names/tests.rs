@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use super::super::made::{At::*, found_in, level, rows, run, run_over, run_to};
+use super::super::{Line, Run};
+
+/// Four columns of numbers behind their labels, from 640 down.
+fn body() -> Vec<Run> {
+    let columns = [From(72.0), To(200.0), To(260.0), To(320.0), To(380.0)];
+    rows(
+        640.0,
+        14.0,
+        &columns,
+        &[
+            "Net sales|11|12|13|14",
+            "Costs|21|22|23|24",
+            "Taxes|31|32|33|34",
+        ],
+    )
+}
+
+const BODY: [&str; 3] = [
+    "Net sales|11|12|13|14",
+    "Costs|21|22|23|24",
+    "Taxes|31|32|33|34",
+];
+
+#[track_caller]
+fn check(names: &[&str], over: Vec<Run>, lines: Vec<Line>) {
+    let runs = over.into_iter().chain(body()).collect();
+    let (count, table) = found_in(runs, lines, false).expect("a table");
+    let all: Vec<&str> = names.iter().chain(&BODY).copied().collect();
+    assert_eq!(table, all);
+    assert_eq!(count, names.len());
+}
+
+/// The names of the four columns, 14 above their values.
+fn of_each(texts: &str) -> Vec<Run> {
+    rows(
+        654.0,
+        14.0,
+        &[From(72.0), To(200.0), To(260.0), To(320.0), To(380.0)],
+        &[texts],
+    )
+}
+
+#[test]
+fn a_name_is_over_the_columns_that_the_rule_under_it_goes_over() {
+    // Both names stand at the left end of their rules.
+    let mut names = of_each("Item|2022|2023|2022|2023");
+    names.extend([run(180.0, 668.0, "Sales"), run(300.0, 668.0, "Costs")]);
+    let rules = vec![level(665.0, 178.0, 262.0), level(665.0, 298.0, 382.0)];
+    // A name with none over it is as high as all of them.
+    check(
+        &["Item|Sales|<|Costs|<", "^|2022|2023|2022|2023"],
+        names,
+        rules,
+    );
+}
+
+#[test]
+fn the_nearest_rule_says_what_a_name_is_over() {
+    let mut names = of_each("Item|2022|2023|2024|2025");
+    names.push(run(180.0, 668.0, "Sales"));
+    let rules = vec![level(661.0, 178.0, 322.0), level(666.0, 178.0, 262.0)];
+    check(&["Item|Sales|<|2024|2025", "^|2022|2023|^|^"], names, rules);
+}
+
+#[test]
+fn a_name_that_goes_over_some_columns_is_over_all_around_its_middle() {
+    // The values of the first column are wide, so that the middle of the
+    // name is not over the two columns that it goes over, but over three.
+    let columns = [From(72.0), To(200.0), To(260.0), To(340.0), To(400.0)];
+    let page = |names: &str, over: Vec<Run>| {
+        let mut runs = rows(
+            654.0,
+            14.0,
+            &columns,
+            &[names, "Net|1,000,000|12|13|14", "Costs|2,000,000|22|23|24"],
+        );
+        runs.extend(over);
+        found_in(runs, Vec::new(), false).expect("a table").1
+    };
+    let name = || run_over(247.5, 668.0, "All sales by kind of goods");
+    let table = page("Item|2021|2022|2023|2024", vec![name()]);
+    assert_eq!(table[0], "Item|All sales by kind of goods|<|<|2024");
+    // Unless another name is over one of them.
+    let table = page(
+        "Item|2021|2022||2024",
+        vec![name(), run_to(340.0, 668.0, "2023")],
+    );
+    assert_eq!(table[0], "Item|All sales by kind of goods|<|2023|2024");
+}
+
+#[test]
+fn a_name_as_wide_as_two_columns_is_over_both() {
+    // It begins where the values of the first of them do as well.
+    let mut names = of_each("Item|2022|2023|2022|2023");
+    names.extend([
+        run_over(225.0, 668.0, "Sales"),
+        run_over(345.0, 668.0, "Costs of goods"),
+    ]);
+    check(
+        &["Item|Sales|<|Costs of goods|<", "^|2022|2023|2022|2023"],
+        names,
+        Vec::new(),
+    );
+}
+
+#[test]
+fn two_names_over_one_column_share_no_place() {
+    // The values of the second column are so wide that both names go over
+    // some of them.
+    let columns = [From(72.0), To(200.0), To(265.0), To(320.0), To(380.0)];
+    let mut runs = rows(
+        654.0,
+        14.0,
+        &columns,
+        &[
+            "Item|2021|2022|2023|2024",
+            "Net|11|1,000,000|13|14",
+            "Costs|21|2,000,000|23|24",
+        ],
+    );
+    runs.extend([
+        run(192.0, 668.0, "All sales"),
+        run(248.5, 668.0, "All of the costs"),
+    ]);
+    let (_, table) = found_in(runs, Vec::new(), false).expect("a table");
+    assert_eq!(
+        table[..2],
+        [
+            "Item|All sales|<|All of the costs|2024",
+            "^|2021|2022|2023|^"
+        ]
+    );
+}
+
+#[test]
+fn names_a_little_higher_than_others_are_in_one_row_with_them() {
+    let mut names = of_each("Item|2022|2023|2022|2023");
+    names.extend([
+        run_over(225.0, 670.0, "Sales"),
+        run_over(345.0, 664.5, "Costs"),
+    ]);
+    check(
+        &["Item|Sales|<|Costs|<", "^|2022|2023|2022|2023"],
+        names,
+        Vec::new(),
+    );
+}
+
+#[test]
+fn a_name_stands_over_the_middle_of_its_columns() {
+    let mut names = of_each("Item|2022|2023|2022|2023");
+    names.extend([
+        run_over(220.0, 668.0, "Sales"),
+        run_over(340.0, 668.0, "Costs"),
+    ]);
+    check(
+        &["Item|Sales|<|Costs|<", "^|2022|2023|2022|2023"],
+        names,
+        Vec::new(),
+    );
+    // One over two columns and one over the next, with nothing over the
+    // last.
+    let mut names = of_each("Item|2022|2023|2024|2025");
+    names.extend([
+        run_over(225.0, 668.0, "Sales"),
+        run_over(315.0, 668.0, "Costs"),
+    ]);
+    check(
+        &["Item|Sales|<|Costs 2024|2025", "^|2022|2023|^|^"],
+        names,
+        Vec::new(),
+    );
+}
+
+#[test]
+fn a_short_name_right_between_two_columns_is_over_both() {
+    // The space between the first two values goes from 200 to 250, and the
+    // name stands in it without a letter over one of them.
+    let mut names = of_each("Item|2022|2023|2022|2023");
+    names.push(run_over(225.0, 668.0, "All"));
+    check(
+        &["Item|All|<|2022|2023", "^|2022|2023|^|^"],
+        names,
+        Vec::new(),
+    );
+    // One nearer to the first of them is a line of its name.
+    let mut names = of_each("Item|2022|2023|2022|2023");
+    names.push(run_over(195.0, 666.0, "All"));
+    check(&["Item|All 2022|2023|2022|2023"], names, Vec::new());
+}
+
+#[test]
+fn the_first_line_of_a_name_is_over_its_own_column_only() {
+    // The names of the second and the fourth column have two lines. The
+    // second one stands in the middle of the last three columns.
+    let mut names = of_each("Item|cost|2023|cost|2024");
+    names.extend([
+        run_over(190.0, 666.0, "Net"),
+        run_over(310.0, 666.0, "Full"),
+    ]);
+    check(&["Item|Net cost|2023|Full cost|2024"], names, Vec::new());
+}
+
+#[test]
+fn names_written_in_one_go_are_parted_over_their_columns() {
+    // The spaces between them are those between two words.
+    let mut names = vec![run(72.0, 654.0, "Item"), run(180.0, 654.0, "2021")];
+    names.push(Run {
+        places: vec![[240.0, 260.0], [264.0, 316.0], [320.0, 380.0]],
+        width: 140.0,
+        ..run(240.0, 654.0, "2022 2023 2024")
+    });
+    let (_, table) =
+        found_in(names.into_iter().chain(body()).collect(), Vec::new(), false).unwrap();
+    assert_eq!(table[0], "Item|2021|2022|2023|2024");
+}
+
+#[test]
+fn a_title_over_columns_that_have_their_names_stays_whole() {
+    let mut names = of_each("Item|2022|2023|2022|2023");
+    names.push(run_over(
+        280.0,
+        668.0,
+        "Amounts in all of the two years by their kind",
+    ));
+    let title = "Item|Amounts in all of the two years by their kind|<|<|<";
+    check(&[title, "^|2022|2023|2022|2023"], names, Vec::new());
+}
+
+#[test]
+fn a_name_of_several_lines_is_one_text() {
+    let mut names = of_each("Item|of|2023|of|2023");
+    names.extend(rows(
+        665.0,
+        11.0,
+        &[From(72.0), To(200.0), To(260.0), To(320.0), To(380.0)],
+        &["|End||End|"],
+    ));
+    check(&["Item|End of|2023|End of|2023"], names, Vec::new());
+    // The same for one over several columns.
+    let mut names = of_each("Item|2022|2023|2022|2023");
+    names.extend([
+        run_over(220.0, 668.0, "sold"),
+        run_over(340.0, 668.0, "made"),
+    ]);
+    names.extend([
+        run_over(220.0, 680.0, "All cars"),
+        run_over(340.0, 680.0, "All cars"),
+    ]);
+    check(
+        &[
+            "Item|All cars sold|<|All cars made|<",
+            "^|2022|2023|2022|2023",
+        ],
+        names.clone(),
+        Vec::new(),
+    );
+    // A rule between the two lines makes them two names.
+    let rules = vec![level(677.0, 188.0, 262.0), level(677.0, 308.0, 382.0)];
+    let own = "^|2022|2023|2022|2023";
+    check(
+        &["Item|All cars|<|All cars|<", "^|sold|<|made|<", own],
+        names,
+        rules,
+    );
+}
+
+#[test]
+fn what_is_said_right_above_the_values_is_a_row_of_them() {
+    // The first label names the rows below it.
+    let mut names = of_each("Assets||||");
+    names.extend(rows(
+        668.0,
+        14.0,
+        &[From(72.0), To(200.0), To(260.0), To(320.0), To(380.0)],
+        &["Item|2021|2022|2023|2024"],
+    ));
+    check(
+        &["Item|2021|2022|2023|2024", "Assets||||"],
+        names,
+        Vec::new(),
+    );
+}
+
+#[test]
+fn a_text_under_a_long_rule_is_said_of_the_rows_below_it() {
+    let mut names = vec![run_over(226.0, 654.0, "Of the parent company")];
+    names.extend(rows(
+        668.0,
+        14.0,
+        &[From(72.0), To(200.0), To(260.0), To(320.0), To(380.0)],
+        &["Item|2021|2022|2023|2024"],
+    ));
+    let said = "Of the parent company|<|<|<|<";
+    check(
+        &["Item|2021|2022|2023|2024", said],
+        names,
+        vec![level(664.0, 72.0, 380.0)],
+    );
+}
+
+#[test]
+fn a_unit_is_said_of_all_values() {
+    let mut names = vec![run_over(280.0, 654.0, "(in millions)")];
+    names.extend(rows(
+        668.0,
+        14.0,
+        &[From(72.0), To(200.0), To(260.0), To(320.0), To(380.0)],
+        &["Item|2021|2022|2023|2024"],
+    ));
+    check(
+        &["Item|2021|2022|2023|2024", "|(in millions)|<|<|<"],
+        names,
+        Vec::new(),
+    );
+}
+
+#[test]
+fn a_title_is_a_row_when_a_long_rule_is_above_it() {
+    let over = || {
+        let mut names = of_each("Item|2021|2022|2023|2024");
+        names.push(run_over(
+            226.0,
+            668.0,
+            "All sales of the company and all of its costs by year",
+        ));
+        names
+    };
+    check(&["Item|2021|2022|2023|2024"], over(), Vec::new());
+    let title = "All sales of the company and all of its costs by year|<|<|<|<";
+    check(
+        &[title, "Item|2021|2022|2023|2024"],
+        over(),
+        vec![level(680.0, 72.0, 380.0)],
+    );
+}
+
+#[test]
+fn what_stands_far_above_the_values_names_none() {
+    let far = |step: f64| {
+        rows(
+            640.0 + step,
+            14.0,
+            &[From(72.0), To(200.0), To(260.0), To(320.0), To(380.0)],
+            &["Item|2021|2022|2023|2024"],
+        )
+    };
+    check(&["Item|2021|2022|2023|2024"], far(35.0), Vec::new());
+    check(&[], far(37.0), Vec::new());
+    // One name alone has to be nearer.
+    check(
+        &["|||Year|"],
+        vec![run_over(312.0, 665.0, "Year")],
+        Vec::new(),
+    );
+    check(&[], vec![run_over(312.0, 667.0, "Year")], Vec::new());
+}
+
+#[test]
+fn a_name_is_over_the_columns_that_it_stands_in_the_middle_of() {
+    // The first value is as wide as three others and the spaces between them,
+    // so that the name does not reach the last column.
+    let columns = [From(72.0), To(200.0), To(260.0), To(320.0), To(380.0)];
+    let mut runs = rows(
+        654.0,
+        14.0,
+        &columns,
+        &[
+            "Item|2021|2022|2023|2024",
+            "Net|1,000,000,000,000.50|12|13|14",
+            "Costs|2,000,000,000,000.50|22|23|24",
+        ],
+    );
+    let over = "All of what was sold in the year";
+    runs.push(run_over(240.0, 668.0, over));
+    let (_, table) = found_in(runs, Vec::new(), false).expect("a table");
+    assert_eq!(
+        table[..2],
+        [
+            format!("Item|{over}|<|<|<"),
+            "^|2021|2022|2023|2024".to_owned()
+        ]
+    );
+}
