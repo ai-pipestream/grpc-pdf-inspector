@@ -237,8 +237,10 @@ arenas, so every item crosses the wire once:
 Errors: oversize upload, or a document that inflates past its
 decompression limits → `RESOURCE_EXHAUSTED`; not-a-PDF / truncated /
 malformed / encrypted-without-password / a page selection with no usable
-page → `INVALID_ARGUMENT`; a
-call that holds its parse slot past `GRPC_PDF_MAX_PARSE_SECONDS`, an
+page, or a `grpc-timeout` that is not a gRPC timeout → `INVALID_ARGUMENT`; a
+call that is not done at the deadline its caller set (`grpc-timeout`, counted
+from its arrival, the wait for a slot and the upload included), one that holds
+its parse slot past `GRPC_PDF_MAX_PARSE_SECONDS`, an
 upload still arriving after `GRPC_PDF_MAX_UPLOAD_SECONDS`, or an upload
 that sends no bytes for 30 seconds (empty chunks are not bytes) →
 `DEADLINE_EXCEEDED`; parser panic → `INTERNAL`. Events already delivered

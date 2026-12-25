@@ -532,6 +532,8 @@ dependencies = [
 name = "grpc-pdf-inspector"
 version = "0.2.0"
 dependencies = [
+ "hyper",
+ "hyper-util",
  "libc",
  "log",
  "lopdf 0.48.0",
@@ -544,6 +546,8 @@ dependencies = [
  "tonic-health",
  "tonic-prost",
  "tonic-reflection",
+ "tower-layer",
+ "tower-service",
 ]
 
 [[package]]
