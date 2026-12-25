@@ -42,6 +42,8 @@ tonic = { version = "0.14.9", features = ["gzip", "zstd"] }
 tonic-health = "0.14.9"
 tonic-prost = "0.14.9"
 tonic-reflection = "0.14.9"
+# Only the types of the server's middleware stack.
+tower-layer = "0.3"
 
 # `malloc_trim`, which hands unused memory back (src/idle_trim.rs). Already in
 # the graph under tokio.
@@ -51,7 +53,13 @@ libc = "0.2"
 [dev-dependencies]
 # Tests author every PDF fixture in memory with the same library the
 # metadata pass reads with; nothing binary is committed.
+tokio = { version = "1.54.1", features = ["test-util"] }
 tokio-stream = { version = "0.1.19", features = ["net"] }
+# tonic's client ends a call at the caller's deadline itself. The tests of
+# what the server answers at a deadline speak HTTP/2 through hyper instead.
+hyper = { version = "1", features = ["client", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower-service = "0.3"
 
 [lints.rust]
 missing_docs = "warn"

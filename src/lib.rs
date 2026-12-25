@@ -24,6 +24,7 @@
 //!   [`pdf_inspector::ParseGuard`]: streams decode within the configured
 //!   limits, and the parse stops at a deadline or when its caller leaves.
 
+pub mod deadline;
 pub mod document_fold;
 pub mod emphasis;
 pub mod frame;
@@ -39,6 +40,7 @@ pub mod parse;
 pub mod proto;
 pub mod rendered_table;
 pub mod service;
+mod sink;
 pub mod spans;
 pub mod structure;
 pub mod table_evidence;
