@@ -49,11 +49,9 @@ pub(super) fn drawn_names(
         line => nearest(&columns.xs, grid.xs[line]),
     };
     let mut found = Vec::new();
-    let texts = rows[..above]
-        .iter()
-        .map(|row| row.texts.len())
-        .sum::<usize>();
-    let mut left = texts;
+    // What is in no cell yet: a text may stand right between two of them.
+    let mut rest = rows[..above].to_vec();
+    let texts = rest.iter().map(|row| row.texts.len()).sum();
     let looks = &columns.page.looks;
     // From below, for a name over several columns stands over theirs.
     let mut drawn: Vec<&Cell> = grid
@@ -90,11 +88,10 @@ pub(super) fn drawn_names(
                 grid.ys[cell_rows.first]
             },
         };
-        let own: Vec<Row> = rows[..above]
-            .iter()
-            .filter_map(|row| row.within(&area))
+        let own: Vec<Row> = rest
+            .iter_mut()
+            .filter_map(|row| row.take_within(&area))
             .collect();
-        left -= own.iter().map(|row| row.texts.len()).sum::<usize>();
         if own.is_empty() {
             continue;
         }
@@ -119,7 +116,7 @@ pub(super) fn drawn_names(
             names,
         });
     }
-    if left > 0 {
+    if rest.iter().any(|row| !row.texts.is_empty()) {
         return None;
     }
     // Lines over all of the table before the names of columns are its title.
@@ -240,6 +237,22 @@ mod tests {
                 run_over(300.0, 675.0, "2024"),
             ],
             &["Item|Sales|<|Rest", "^|2022|2023|2024"],
+        );
+    }
+
+    #[test]
+    fn a_name_that_stands_on_a_line_is_in_the_cell_above_it_alone() {
+        check(
+            &["||", "||"],
+            vec![
+                run(52.0, 686.0, "Item"),
+                run(152.0, 686.0, "Sales"),
+                run(280.0, 686.0, "Rest"),
+                run_over(180.0, 673.0, "2022"),
+                run_over(230.0, 673.0, "2023"),
+                run_over(300.0, 673.0, "2024"),
+            ],
+            &["Item|Sales|<|Rest", "|2022|2023|2024"],
         );
     }
 

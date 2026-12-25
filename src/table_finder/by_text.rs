@@ -47,17 +47,15 @@ impl Row {
             .all(|run| run.bold)
     }
 
-    /// What of it is in a place, if anything is.
-    pub(super) fn within(&self, area: &Area) -> Option<Self> {
+    /// Takes out what of it is in a place, if anything is. A text that stands
+    /// on the upper edge of a place is not in it.
+    pub(super) fn take_within(&mut self, area: &Area) -> Option<Self> {
+        let base = self.base;
         let own = self
             .texts
-            .iter()
-            .filter(|text| area.has(text.middle(), self.base));
-        let texts: Vec<Segment> = own.cloned().collect();
-        (!texts.is_empty()).then_some(Self {
-            texts,
-            base: self.base,
-        })
+            .extract_if(.., |text| base < area.top && area.has(text.middle(), base));
+        let texts: Vec<Segment> = own.collect();
+        (!texts.is_empty()).then_some(Self { texts, base })
     }
 }
 

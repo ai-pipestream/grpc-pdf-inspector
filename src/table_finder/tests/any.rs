@@ -84,6 +84,8 @@ fn put(made: &mut Made, any: &mut Any) {
         any.of(&[1, 2, 100, 100]),
     ];
     let in_pieces = any.is_one_in(3);
+    // Where the texts of a row stand: often exactly on the line under it.
+    let stands_on_lines = any.is_one_in(4);
     let (right, bottom) = (
         left + wide * f64::from(columns),
         top - high * f64::from(rows),
@@ -104,11 +106,12 @@ fn put(made: &mut Made, any: &mut Any) {
                 _ if any.is_one_in(4) => others,
                 _ => values,
             };
-            let text = run(
-                x + 2.0 + any.between(0.0, moved),
-                y - 0.8 * high + any.between(0.0, moved),
-                text,
-            );
+            let base = if stands_on_lines {
+                top - high * f64::from(row + 1)
+            } else {
+                y - 0.8 * high + any.between(0.0, moved)
+            };
+            let text = run(x + 2.0 + any.between(0.0, moved), base, text);
             let turned = any.is_one_in(turned).then(|| Turned {
                 is_up: any.is_one_in(2),
                 area: Area {
