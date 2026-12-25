@@ -1,4 +1,4 @@
-use super::{expert_letter, ToUnicodeCMap};
+use super::{expert_letter, ToUnicodeCMap, ORDINARY};
 use crate::extractor::fonts::parse_encoding_dictionary;
 use crate::glyph_names::{build_glyph_to_unicode_map, glyph_to_char};
 use crate::text_quality::is_private_use_char;
@@ -206,6 +206,21 @@ fn icons_of_the_other_private_areas_are_no_letters_either() {
     }
 }
 
+#[test]
+fn letters_and_digits_stand_where_unicode_has_them() {
+    let is_in_a_row = |ch: char| {
+        let code = u32::from(ch);
+        ORDINARY
+            .iter()
+            .any(|(first, last)| (first..=last).contains(&&code))
+    };
+    for ch in ('\0'..='\u{3FFF}').chain('\u{1F000}'..='\u{1FFFF}') {
+        assert_eq!(is_in_a_row(ch), ch.is_alphanumeric(), "{ch:?}");
+    }
+    let apart = ORDINARY.windows(2).all(|two| two[0].1 + 1 < two[1].0);
+    assert!(apart && ORDINARY.iter().all(|(first, last)| first <= last));
+}
+
 /// The hyphen of `FORM 10-K` is one that stands as high as the capitals.
 #[test]
 fn one_among_ordinary_letters_is_no_icon() {
@@ -225,6 +240,14 @@ fn one_among_ordinary_letters_is_no_icon() {
     assert_eq!(beside("<20> <50> <0000>"), "-");
     assert_eq!(beside("<20> <4F> <0000>"), "\u{F6BA}");
     assert_eq!(beside("<21> <2F> <0021>"), "\u{F6BA}");
+    // Greek letters stand behind the accents, and `①` behind 224 signs.
+    assert_eq!(beside("<02> <93> <0300>"), "-");
+    assert_eq!(beside("<02> <E2> <2380>"), "-");
+    assert_eq!(beside("<02> <E1> <2380>"), "\u{F6BA}");
+    // `z` is the last letter of its row.
+    assert_eq!(beside("<02> <03> <007A>"), "-");
+    // One of the last letters that Unicode has.
+    assert_eq!(beside("<02> <02> <D888DF79>"), "-");
     let logo = "2 beginbfchar <01> <F700> <02> <004B> endbfchar";
     assert_eq!(read(logo), ["\u{F700}", "K"]);
 }

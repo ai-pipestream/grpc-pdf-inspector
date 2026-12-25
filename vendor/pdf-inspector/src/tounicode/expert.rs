@@ -10,6 +10,7 @@ use super::ToUnicodeCMap;
 use crate::text_quality::is_private_use_char;
 use crate::types::FontEncodingMap;
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 /// U+F638 to `dotlessj` (U+F6BE), of which the glyph list has the last alone:
 /// digits and signs of other widths and heights, small capitals with accents,
@@ -58,11 +59,19 @@ pub(crate) fn expert_letter(ch: char) -> Option<char> {
     row.chars().nth((u32::from(ch) - u32::from(first)) as usize)
 }
 
-/// The private character that `Symbol` has for a piece of a bracket.
-pub(crate) fn symbol_piece(ch: char) -> Option<char> {
-    let at = PIECES.chars().position(|piece| piece == ch)?;
-    char::from_u32(0xF8E5 + at as u32)
-}
+/// Where Unicode has letters and digits: the first and the last of each row
+/// without a gap.
+static ORDINARY: LazyLock<Vec<(u32, u32)>> = LazyLock::new(|| {
+    let mut rows = Vec::<(u32, u32)>::new();
+    for ch in ('\0'..=char::MAX).filter(|ch| ch.is_alphanumeric()) {
+        let code = u32::from(ch);
+        match rows.last_mut() {
+            Some((_, last)) if *last + 1 == code => *last = code,
+            _ => rows.push((code, code)),
+        }
+    }
+    rows
+});
 
 /// Whether the private characters of a font are Adobe's.
 ///
@@ -112,13 +121,14 @@ fn private_ones(range: &(u16, u16, u32)) -> impl Iterator<Item = char> {
 
 impl ToUnicodeCMap {
     fn has_ordinary_letters(&self) -> bool {
-        // Of 49 characters of ASCII or Latin-1 one is a letter or a digit.
-        let of_ranges = self.ranges.iter().flat_map(|range| all_of(range).take(49));
-        let of_texts = self.char_map.values().flat_map(|text| text.chars());
-        of_ranges
-            .filter_map(char::from_u32)
-            .chain(of_texts)
-            .any(char::is_alphanumeric)
+        let mut of_texts = self.char_map.values().flat_map(|text| text.chars());
+        of_texts.any(char::is_alphanumeric)
+            || self.ranges.iter().map(all_of).any(|range| {
+                let next = ORDINARY.partition_point(|(_, last)| last < range.start());
+                ORDINARY
+                    .get(next)
+                    .is_some_and(|(first, _)| first <= range.end())
+            })
     }
 
     /// Gives the letters of an expert font their characters.

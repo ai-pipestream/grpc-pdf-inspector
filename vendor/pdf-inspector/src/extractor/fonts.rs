@@ -1,6 +1,6 @@
 //! Font width parsing, encoding, and text decoding.
 
-use crate::glyph_names::glyph_to_char;
+use crate::glyph_names::{glyph_to_char, listed_char};
 use crate::tounicode::{expert::read_expert_names, FontCMaps};
 use crate::types::{FontEncodingMap, FontWidthInfo, PageFontEncodings, PageFontWidths};
 use log::debug;
@@ -284,7 +284,7 @@ fn base14_fallback_widths(doc: &Document, font_dict: &lopdf::Dictionary) -> Opti
     }
 
     let enc_map = parse_font_encoding(doc, font_dict)
-        .map(|r| r.map)
+        .map(|r| r.listed)
         .unwrap_or_default();
 
     let mut widths = HashMap::new();
@@ -839,6 +839,8 @@ pub(crate) fn parse_font_encoding(
 /// Result of parsing an encoding dictionary's Differences array.
 pub(crate) struct EncodingResult {
     pub map: FontEncodingMap,
+    /// The same with Adobe's private characters, which tell its glyphs apart.
+    pub listed: FontEncodingMap,
     /// Character codes whose glyph names match the `gidNNNNN` pattern (raw
     /// glyph IDs). These reference the original font's glyph table and are
     /// only decodable when the font's ToUnicode CMap maps the code.
@@ -851,34 +853,26 @@ pub(crate) fn parse_encoding_dictionary(
     enc_dict: &lopdf::Dictionary,
     base_font_name: Option<&str>,
 ) -> Option<EncodingResult> {
-    let differences = enc_dict.get(b"Differences").ok()?;
-
-    let diff_array = match differences {
-        Object::Array(arr) => arr.clone(),
-        Object::Reference(obj_ref) => {
-            if let Ok(Object::Array(arr)) = doc.get_object(*obj_ref) {
-                arr.clone()
-            } else {
-                return None;
-            }
-        }
-        _ => return None,
+    let differences = match enc_dict.get(b"Differences").ok()? {
+        Object::Reference(obj_ref) => doc.get_object(*obj_ref).ok()?,
+        direct => direct,
     };
 
     let mut encoding_map = FontEncodingMap::new();
+    let mut listed = FontEncodingMap::new();
     let mut current_code: u8 = 0;
     let mut ligature_count = 0u32;
     let mut gid_codes: Vec<u8> = Vec::new();
 
-    for item in diff_array {
+    for item in differences.as_array().ok()? {
         match item {
             Object::Integer(n) => {
                 // This sets the starting code for subsequent glyph names
-                current_code = n as u8;
+                current_code = *n as u8;
             }
             Object::Name(name) => {
                 // Map current code to glyph name -> Unicode
-                let glyph_name = String::from_utf8_lossy(&name).to_string();
+                let glyph_name = String::from_utf8_lossy(name).to_string();
                 let mapped_char = glyph_to_char(&glyph_name)
                     .or_else(|| private_glyph_to_char(&glyph_name, base_font_name));
                 if mapped_char.is_some_and(is_ligature_char) {
@@ -898,6 +892,7 @@ pub(crate) fn parse_encoding_dictionary(
                 }
                 if let Some(ch) = mapped_char {
                     encoding_map.insert(current_code, ch);
+                    listed.insert(current_code, listed_char(&glyph_name).unwrap_or(ch));
                 } else {
                     debug!(
                         "  Differences: code=0x{:02X} glyph={:?} (unmapped)",
@@ -927,6 +922,7 @@ pub(crate) fn parse_encoding_dictionary(
 
     Some(EncodingResult {
         map: read_expert_names(encoding_map),
+        listed,
         gid_codes,
     })
 }

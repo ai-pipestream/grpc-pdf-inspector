@@ -10,8 +10,6 @@
 //! `_fontdata`), keyed by Unicode char, sorted for binary search.
 //! Generator: scratchpad/gen_base14.py (session tooling, not checked in).
 
-use crate::tounicode::expert::symbol_piece;
-
 /// Width in 1000ths of an em for `c` in the given base-14 font, or `None`
 /// if the font is not one of the base 14 (after name normalization) or the
 /// char has no glyph in its AFM.
@@ -25,12 +23,10 @@ pub(crate) fn base14_char_width(base_font: &str, c: char) -> Option<u16> {
         '\u{00AD}' => '-', // soft hyphen -> hyphen
         _ => c,
     };
-    let width_of = |c: char| {
-        let at = table.binary_search_by_key(&c, |&(ch, _)| ch).ok()?;
-        Some(table[at].1)
-    };
-    // `Symbol` has its pieces of brackets at Adobe's private characters.
-    width_of(c).or_else(|| width_of(symbol_piece(c)?))
+    table
+        .binary_search_by_key(&c, |&(ch, _)| ch)
+        .ok()
+        .map(|i| table[i].1)
 }
 
 /// True when the base font name normalizes to one of the standard 14 fonts.
@@ -592,6 +588,8 @@ static ALL_TABLES: &[(&str, &[(char, u16)])] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extractor::fonts::{parse_font_encoding, parse_font_widths};
+    use lopdf::{dictionary, Document, Object};
 
     #[test]
     fn times_roman_ascii_widths() {
@@ -610,25 +608,40 @@ mod tests {
         assert!(base14_char_width("TimesNewRomanPSMT", 'a').is_some());
     }
 
-    /// The names of its glyphs are read as the characters of Unicode.
+    /// Two glyphs of `Symbol` may stand for one sign and not be as wide.
     #[test]
-    fn pieces_of_brackets_have_the_widths_of_symbol() {
-        let width = |font, name| {
-            let piece = crate::glyph_names::glyph_to_char(name).expect("a name of the list");
-            base14_char_width(font, piece)
+    fn a_glyph_is_as_wide_as_the_one_of_its_name() {
+        let of = |font: &str, names: &[&str]| -> Vec<(char, Option<u16>)> {
+            let mut differences = vec![Object::from(65)];
+            differences.extend(names.iter().map(|name| Object::from(*name)));
+            let mut doc = Document::new();
+            let differences = doc.add_object(differences);
+            let font = dictionary! {
+                "Subtype" => "Type1",
+                "BaseFont" => font,
+                "Encoding" => dictionary! { "Differences" => differences },
+            };
+            let letters = parse_font_encoding(&doc, &font).expect("an encoding").map;
+            let widths = parse_font_widths(&doc, &font)
+                .expect("a built-in font")
+                .widths;
+            (65..65 + names.len() as u8)
+                .map(|code| (letters[&code], widths.get(&u16::from(code)).copied()))
+                .collect()
         };
-        for (name, wide) in [
-            ("bracketlefttp", 384),
-            ("bracerightbt", 494),
-            ("integralex", 686),
-            ("radicalex", 500),
-            ("registersans", 790),
-            ("alpha", 631),
-        ] {
-            assert_eq!(width("Symbol", name), Some(wide), "{name}");
-        }
-        assert_eq!(width("Helvetica", "bracketlefttp"), None);
-        assert_eq!(width("Helvetica", "registered"), Some(737));
+        let marks = ["trademarkserif", "trademarksans", "registerserif"];
+        let wide = [('™', Some(890)), ('™', Some(786)), ('®', Some(790))];
+        assert_eq!(of("Symbol", &marks), wide);
+        let pieces = ["bracketlefttp", "bracerightbt.big", "integralex", "uni03B1"];
+        let wide = [
+            ('⎡', Some(384)),
+            ('⎭', Some(494)),
+            ('⎮', Some(686)),
+            ('α', Some(631)),
+        ];
+        assert_eq!(of("Symbol", &pieces), wide);
+        let others = ["bracketlefttp", "trademark"];
+        assert_eq!(of("Helvetica", &others), [('⎡', None), ('™', Some(1000))]);
     }
 
     #[test]
