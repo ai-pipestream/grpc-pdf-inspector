@@ -1,6 +1,7 @@
 //! Pages that read well and have something odd on them, beside pages that do
 //! not read at all.
 
+use super::formula::is_formula;
 use super::{
     analyze_text_quality, detect_encoding_issues, is_garbage_text, SymbolSoupStats,
     SYMBOL_SOUP_SHARE,
@@ -263,10 +264,10 @@ fn a_page_does_not_go_on_with_the_last_one() {
 
 #[test]
 fn signs_that_stand_for_words_are_soup_beside_any_text() {
-    let runs = |word: &'static str| [&[PROSE, PROSE], [word; 50].as_slice()].concat();
-    assert!(needs_ocr(&runs("!\"!9\"5&%")));
-    assert!(needs_ocr(&runs("%&%%&!")));
-    assert!(needs_ocr(&runs("!\"5&")));
+    let runs = |word: &'static str| [&[PROSE, PROSE], [word; 80].as_slice()].concat();
+    for soup in ["!\"!9\"5&%", "%&%%&!", "!\"5&", "!9\"5&", "![@]#"] {
+        assert!(needs_ocr(&runs(soup)), "{soup}");
+    }
     // Two kinds of sign draw a table, and a program has them among its letters.
     for sound in ["!!9!5&&7&", "<!&\"x\">", "=> => =>"] {
         assert!(!needs_ocr(&runs(sound)), "{sound}");
@@ -283,7 +284,52 @@ fn signs_that_stand_for_words_are_soup_beside_any_text() {
     assert!(soup_share(&with(least - 1)) >= SYMBOL_SOUP_SHARE);
 }
 
-/// A number or a bracket stands beside each sign of a formula.
+#[test]
+fn a_formula_has_its_signs_where_they_mean_something() {
+    let is_one = |shape: &str, sign: char| is_formula(&shape.replace('_', &sign.to_string()));
+    for shape in [
+        "5!*3+2%4=2",
+        "1+~!2",
+        "!~1&2",
+        "5%!3|~2",
+        "5!%3",
+        ".5!!.",
+        "$5*#3",
+    ] {
+        assert!(is_formula(shape), "{shape}");
+    }
+    for shape in [
+        "!9\"5&", "5+!", "5@3", "5!3", "5~3", "5#3", "%5", "5+%3", "+=", "![@]#",
+    ] {
+        assert!(!is_formula(shape), "{shape}");
+    }
+    for shape in ["**1*2+3^4**", "(5!)!*{[3^4]}"] {
+        assert!(is_formula(shape), "{shape}");
+    }
+    for sign in "*/×÷·^&|".chars() {
+        for shape in ["5_3", "5__3", "5!_3", "5%_3", "5_!3"] {
+            assert!(is_one(shape, sign), "{shape} {sign}");
+        }
+        for shape in ["(_5)", "(5_)", "5+_3", "5=_3"] {
+            assert!(!is_one(shape, sign), "{shape} {sign}");
+        }
+    }
+    for sign in "+-−±".chars() {
+        for shape in ["5_3", "_5", "5!_3", "5*_3", "5=_3", "5_~3"] {
+            assert!(is_one(shape, sign), "{shape} {sign}");
+        }
+        for shape in ["5_", "5_*3"] {
+            assert!(!is_one(shape, sign), "{shape} {sign}");
+        }
+    }
+    for sign in "<=>,;:?".chars() {
+        for shape in ["5_3", "5_", "_5", "5!_3", "5_!3"] {
+            assert!(is_one(shape, sign), "{shape} {sign}");
+        }
+        assert!(!is_one("5_*3", sign), "{sign}");
+    }
+}
+
 #[test]
 fn formulas_and_programs_are_no_words_of_signs() {
     for sound in [
@@ -294,6 +340,7 @@ fn formulas_and_programs_are_no_words_of_signs() {
         "2**3+4&&5||6",
         "**1*2+3^4**",
         "+|+|+",
+        "1+~!2",
         "1+2*3^4<=5",
         "<=>",
         "[]{}",

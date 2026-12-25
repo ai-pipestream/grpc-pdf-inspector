@@ -32,6 +32,8 @@ use crate::{add_ocr_reason, OCR_REASON_SUSPECTED_GARBLED_TEXT};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod formula;
+
 /// Detect broken font encodings in extracted markdown text.
 ///
 /// Two heuristics:
@@ -477,23 +479,14 @@ fn is_broken_word(word: &[char]) -> bool {
 }
 
 /// Whether a word is nothing but signs and digits, with three kinds of rare
-/// sign or more, one of which has other signs around it, as in `!"!9"5&%`. In
-/// arithmetic such as `1*2+3^4` a number stands beside each. Brackets and the
-/// signs of comparisons are for programs, too (`<%=`), and say nothing.
+/// sign or more, and no formula: `!"!9"5&%`. Brackets and the signs of
+/// comparisons are for programs, too (`<%=`), and are no kinds.
 fn is_word_of_signs(word: &[char]) -> bool {
-    if word.iter().any(|ch| ch.is_alphabetic()) {
-        return false;
-    }
-    // A sign may be written twice, as in `2**3` and `4&&5`.
-    let mut word = word.to_vec();
-    word.dedup();
-    let is_sign = |at: usize| !"<=>[]{}".contains(word[at]) && is_rare_symbol(&word, at);
-    let is_among_signs = |&at: &usize| {
-        (at == 0 || is_sign(at - 1)) && (at + 1 == word.len() || is_sign(at + 1))
-    };
-    let signs: Vec<usize> = (0..word.len()).filter(|&at| is_sign(at)).collect();
-    let kinds: BTreeSet<char> = signs.iter().map(|&at| word[at]).collect();
-    kinds.len() > 2 && signs.iter().any(is_among_signs)
+    let is_sign = |&at: &usize| !"<=>[]{}".contains(word[at]) && is_rare_symbol(word, at);
+    let signs = (0..word.len()).filter(is_sign).map(|at| word[at]);
+    signs.collect::<BTreeSet<char>>().len() > 2
+        && !word.iter().any(|ch| ch.is_alphabetic())
+        && !formula::is_formula(&word.iter().collect::<String>())
 }
 
 /// Whether the character at `at` is a symbol prose rarely uses, leaving out
