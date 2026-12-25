@@ -522,11 +522,15 @@ draw their tables with `+---+`, programs and equations.
   garbled, even when they are of the kinds that lead from one text to the
   next. What is asked of a run by itself (signs that are most of it, lost
   characters, marks of a wrong encoding) is asked as before.
-- *Patch* `657e052`: one sign of such a word has to stand among other signs. In
-  a formula like `1*2+3^4` a number stands beside each. Brackets and the signs
-  of comparisons do not count, because programs put them together (`<=>`). Two
-  runs touch when the gap between them is one that the extraction writes no
-  space for.
+- *Patches* `657e052` and `f30323b`: such a word is spared when it is a formula
+  (`src/text_quality/formula.rs`), with each number and each operator where one
+  can stand: `1*2+3^4` and `1+~!2` are, `![@]#` and `!9"5&` are not. Brackets
+  and the signs of comparisons are no kinds of sign, because programs put them
+  together (`<=>`).
+- *Patch* `e1115ca`: two runs touch when the gap between them is one that the
+  extraction writes no space for. Both ask `src/extractor/word_gap.rs`: 0.13 of
+  the letters' size between two small letters, 0.25 before a mark that closes
+  and 0.08 for all others. `657e052` had 0.13 for all.
 - *Measured* in what the service sends, with the patch below: pages called
   garbled went from 14 to 7 of 503 (ParseBench), from 59 to 29 of 4,999
   (DocLayNet's test pages), from 203 to 49 of 29,614 (its training pages),
