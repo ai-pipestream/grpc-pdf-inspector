@@ -1,0 +1,359 @@
+//! Pages that read well and have something odd on them, beside pages that do
+//! not read at all.
+
+use super::{
+    analyze_text_quality, detect_encoding_issues, is_garbage_text, SymbolSoupStats,
+    SYMBOL_SOUP_SHARE,
+};
+use crate::types::{ItemType, TextItem};
+
+/// The runs of one page.
+fn page(texts: &[&str]) -> Vec<TextItem> {
+    let run = |text: &&str| TextItem {
+        text: (*text).to_string(),
+        x: 72.0,
+        y: 700.0,
+        width: 5.0 * text.len() as f32,
+        height: 10.0,
+        font: "Helvetica".to_string(),
+        font_tag: String::new(),
+        font_size: 10.0,
+        page: 1,
+        is_bold: false,
+        is_italic: false,
+        is_underline: false,
+        is_strikeout: false,
+        item_type: ItemType::Text,
+        mcid: None,
+        hull: None,
+    };
+    texts.iter().map(run).collect()
+}
+
+fn needs_ocr(texts: &[&str]) -> bool {
+    analyze_text_quality(&page(texts)).has_encoding_issues
+}
+
+const PROSE: &str = "Goodwill is tested for impairment once a year and when events show that its \
+    carrying amount may not be recovered. No impairment was recorded in the years presented. \
+    The estimates of future cash flows are based on assumptions that management believes to be \
+    reasonable, and actual results may differ from them. Property and equipment are stated at \
+    cost less accumulated depreciation, which is computed by the straight-line method over the \
+    estimated useful lives of the assets.";
+
+/// The letters of a sound text, each moved on by three places.
+fn garbled(text: &str) -> String {
+    let moved = |ch: char, first: u8| char::from((ch as u8 - first + 3) % 26 + first);
+    let letter = |ch: char| match ch {
+        'a'..='z' => moved(ch, b'a'),
+        'A'..='Z' => moved(ch, b'A'),
+        _ => ch,
+    };
+    text.chars().map(letter).collect()
+}
+
+#[test]
+fn leaders_are_no_garbage_however_their_signs_are_set() {
+    for sign in [
+        ". ", " .", "\u{A0}. ", ".", "…", "… ", "· ", "• ", "_ ", "=", "= ", ": ", "~ ", "–", "— ",
+    ] {
+        let line = format!("Accrued interest {}8,557 2,205", sign.repeat(70));
+        assert!(!is_garbage_text(&line), "{line}");
+        assert!(!needs_ocr(&[PROSE, &line, &line, &line]), "{line}");
+    }
+    // Two of a sign lead nowhere, and exclamation marks do not either.
+    for signs in ["..,,;;''", "!!!!", "\u{FFFD}\u{FFFD}\u{FFFD}"] {
+        let line = signs.repeat(70);
+        assert!(is_garbage_text(&line), "{line}");
+    }
+}
+
+#[test]
+fn a_line_of_signs_condemns_no_page_that_reads_well() {
+    let program =
+        r#"SELECT JSON_OVERLAPS('{"a":1,"b":10,"d":10}', '{"a":5,"e":10,"f":1,"d":20}');"#;
+    assert!(is_garbage_text(program));
+    assert!(!needs_ocr(&[PROSE, program]));
+    // A page of nothing but such lines does not read well.
+    assert!(needs_ocr(&["As shown here:", program, program, program]));
+}
+
+/// A font of pictures gives a sign for every letter.
+#[test]
+fn a_page_of_signs_is_garbled_however_short_its_runs() {
+    let line = "✑✺❃✦✢✵ ✞✺✍✼✜✷✠ ✓❅✛✣✜✼";
+    assert!(!is_garbage_text(line));
+    assert!(needs_ocr(&[line; 3]));
+    assert!(!needs_ocr(&[line; 2]));
+    // Half of it may be signs.
+    let half = "ab;?".repeat(4);
+    assert!(!needs_ocr(&[half.as_str(); 20]));
+    assert!(needs_ocr(&[half.as_str(), ";?"].repeat(20)));
+}
+
+#[test]
+fn a_list_of_contents_is_no_page_of_signs() {
+    let entry =
+        |name: &'static str, sign: &'static str| [&[name][..], &[sign; 60], &["12"]].concat();
+    for sign in [".", ". ", "..", ". . ."] {
+        let page = [
+            entry("Opinion", sign),
+            entry("Income", sign),
+            entry("Notes", sign),
+        ]
+        .concat();
+        assert!(!needs_ocr(&page), "{sign}");
+    }
+}
+
+/// One in five of a page's characters is where it is condemned.
+#[test]
+fn a_page_with_enough_lines_of_signs_is_garbled() {
+    let signs = ";,?'".repeat(25);
+    let words = |count: usize| "sound words ".repeat(count);
+    assert!(needs_ocr(&[&words(39), &signs]));
+    assert!(!needs_ocr(&[&words(41), &signs]));
+}
+
+#[test]
+fn undecoded_characters_count_among_other_signs() {
+    // Mostly signs as a whole, and too short for a page of this length.
+    let run = format!("{}{}", "\u{FFFD}".repeat(30), "(;,?')".repeat(5));
+    let all = [PROSE, &run];
+    let chars = |text: &str| text.chars().filter(|ch| !ch.is_whitespace()).count();
+    assert!(is_garbage_text(&run) && chars(&run) * 5 < all.iter().map(|text| chars(text)).sum());
+    assert!(needs_ocr(&all));
+}
+
+#[test]
+fn codes_are_no_garbled_words() {
+    // Codes of one letter, spread like the letters of a language, but not in
+    // their places. That is what a garbled text looks like, letter by letter.
+    let letters = garbled(PROSE);
+    let letters = letters.chars().filter(char::is_ascii_alphabetic);
+    let codes: Vec<String> = letters
+        .map(|letter| format!("2 {letter} {letter}1"))
+        .collect();
+    let codes = codes.join(" ");
+    for names in ["", "Group", PROSE] {
+        assert!(!needs_ocr(&[names, &codes]), "{names}");
+        assert!(
+            !detect_encoding_issues(&format!("{names}\n{codes}")),
+            "{names}"
+        );
+    }
+    // The same letters in words are garbled, whatever the codes beside them.
+    let report = analyze_text_quality(&page(&[&garbled(PROSE)]));
+    assert_eq!(report.pages_needing_ocr, [1]);
+    assert!(report.letter_frequency[&1].looks_garbled);
+    assert!(needs_ocr(&[&garbled(PROSE), &codes]));
+    assert!(detect_encoding_issues(&garbled(PROSE)));
+}
+
+#[test]
+fn tables_drawn_with_signs_are_no_soup() {
+    let table = ["+--+--+", "| a | b |", "||||", "|| ||", "<->", "{ }", "[ ]"];
+    let mut texts = vec![PROSE];
+    texts.extend(table.iter().cycle().take(20 * table.len()));
+    assert!(!needs_ocr(&texts));
+    // A caption that reads well saves no soup.
+    let soup = [
+        "::!&%0%/!",
+        "!!\"!9\"5&%9",
+        "!\" !! !\"%!",
+        "&, -!% &!!%",
+        "#F-2G ! \"&",
+        "H! \" !!",
+    ];
+    let soup: Vec<&str> = soup.iter().copied().cycle().take(180).collect();
+    assert!(needs_ocr(&soup));
+    assert!(needs_ocr(&[&[PROSE], soup.as_slice()].concat()));
+}
+
+#[test]
+fn a_dollar_between_letters_is_a_space_only_between_words() {
+    let garbled = PROSE.replace(' ', "$");
+    for text in [garbled.clone(), format!("{garbled}${garbled}")] {
+        assert!(needs_ocr(&[&text]));
+        assert!(detect_encoding_issues(&text));
+    }
+    let currency = "Revenue US$m 80 Costs US$m 60 Profit US$m 20 ".repeat(10);
+    let program = "NDB$OLD NDB$EPOCH NDB$EPOCH_TRANS NDB$count NDB$server_id ".repeat(10);
+    let currencies = "Sales A$m 10 US$m 20 NZ$m 30 HK$m 40 ".repeat(10);
+    // Labels with their prices right behind them.
+    let prices: String = PROSE
+        .split_whitespace()
+        .map(|word| format!("{word}$5 "))
+        .collect();
+    for text in [&currency, &program, &currencies, &prices] {
+        assert!(!needs_ocr(&[PROSE, text]), "{text}");
+        assert!(!detect_encoding_issues(text), "{text}");
+    }
+}
+
+#[test]
+fn three_of_a_sign_are_a_leader_and_two_are_not() {
+    assert!(!is_garbage_text(&"a...___".repeat(40)));
+    assert!(is_garbage_text(&"a..__".repeat(40)));
+}
+
+/// Letters without the spaces between them, cut into words of one length.
+fn cut(letters: &str, length: usize) -> String {
+    let letters: Vec<char> = letters.chars().filter(char::is_ascii_alphabetic).collect();
+    let words: Vec<String> = letters
+        .chunks_exact(length)
+        .map(|word| word.iter().collect())
+        .collect();
+    words.join(" ")
+}
+
+#[test]
+fn a_word_has_four_letters() {
+    let letters = garbled(PROSE);
+    assert!(!needs_ocr(&[&cut(&letters, 3)]));
+    assert!(needs_ocr(&[&cut(&letters, 4)]));
+}
+
+#[test]
+fn a_hundred_letters_in_words_are_enough_to_tell() {
+    let letters = garbled(PROSE);
+    let words = cut(&letters, 4);
+    let codes = cut(&letters, 1);
+    let with_words = |count: usize| format!("{codes} {}", &words[..5 * count]);
+    assert!(!needs_ocr(&[&with_words(24)]));
+    assert!(needs_ocr(&[&with_words(25)]));
+}
+
+/// A text on a page with so many signs, each two of them a run of their own.
+fn among_signs<'a>(text: &'a str, signs: usize) -> Vec<&'a str> {
+    let mut texts = vec![text];
+    texts.resize(1 + signs / 2, "<>");
+    texts
+}
+
+#[test]
+fn signs_are_soup_where_the_letters_are_no_language() {
+    for letters in ["ACGT ".repeat(80), cut(&garbled(PROSE), 1)] {
+        assert!(!needs_ocr(&[&letters]), "{letters}");
+        assert!(needs_ocr(&among_signs(&letters, 240)), "{letters}");
+    }
+    assert!(!needs_ocr(&among_signs(PROSE, 240)));
+}
+
+/// The words of a sound text, each of them changed.
+fn with_words(change: impl Fn(&str) -> String) -> String {
+    let words: Vec<String> = PROSE.split_whitespace().map(change).collect();
+    words.join(" ")
+}
+
+/// The first letters of a word with a sign behind each.
+fn broken(word: &str, signs: usize) -> String {
+    let letters = word.chars().enumerate();
+    letters
+        .map(|(at, ch)| {
+            if at < signs {
+                format!("{ch}~")
+            } else {
+                ch.to_string()
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn signs_for_letters_are_garbled_text() {
+    // What recognition makes of a poor scan. The letters it could read are
+    // where a language has them.
+    let poor = with_words(|word| broken(word, word.len() / 3));
+    assert!(needs_ocr(&[&poor]));
+    // A sound page shows as many signs beside its words, and a listing has
+    // them between its words.
+    for sound in [
+        with_words(|word| format!("{word} {}", "~ ^ ".repeat(word.len() / 4))),
+        with_words(|word| format!("<{word}>{word}</{word}>")),
+        with_words(|word| format!("{word}[\"{word}\"]={{{word}}}")),
+    ] {
+        assert!(!needs_ocr(&[&sound]), "{sound}");
+        assert!(soup_share(&sound) >= SYMBOL_SOUP_SHARE, "{sound}");
+    }
+    assert!(soup_share(&poor) >= SYMBOL_SOUP_SHARE);
+}
+
+fn soup_share(text: &str) -> f64 {
+    let mut stats = SymbolSoupStats::default();
+    stats.add_text(text);
+    stats.share().expect("long enough to measure")
+}
+
+#[test]
+fn one_word_in_ten_with_a_sign_inside_is_enough_to_tell() {
+    let words = PROSE
+        .split_whitespace()
+        .filter(|word| word.len() > 1)
+        .count();
+    let page = |signed: usize| {
+        let mut left = signed;
+        let mut text = String::new();
+        for word in PROSE.split_whitespace() {
+            let sign = if word.len() > 1 && left > 0 {
+                left -= 1;
+                "~"
+            } else {
+                ""
+            };
+            text += &format!("{}{sign}{} ^ ~ ", &word[..1], &word[1..]);
+        }
+        text
+    };
+    assert!(needs_ocr(&[&page(words.div_ceil(10))]));
+    assert!(!needs_ocr(&[&page(words.div_ceil(10) - 1)]));
+}
+
+#[test]
+fn eleven_dollars_between_words_are_enough_to_tell() {
+    let words: Vec<&str> = PROSE.split_whitespace().take(12).collect();
+    assert!(detect_encoding_issues(&words.join("$")));
+    assert!(!detect_encoding_issues(&words[1..].join("$")));
+    // As many again can be prices, but no more, unless there are over twenty.
+    let priced = |words: &[&str], prices: usize| words.join("$") + &" $5".repeat(prices);
+    assert!(detect_encoding_issues(&priced(&words, 10)));
+    assert!(!detect_encoding_issues(&priced(&words, 11)));
+    // The twentieth word ends in a full stop, so 23 make 21 such dollars.
+    let words: Vec<&str> = PROSE.split_whitespace().take(23).collect();
+    assert!(detect_encoding_issues(&priced(&words, 60)));
+    assert!(!detect_encoding_issues(&priced(&words[1..], 60)));
+}
+
+#[test]
+fn fifty_characters_are_enough_to_tell() {
+    assert!(is_garbage_text(&";?".repeat(25)));
+    assert!(!is_garbage_text(&";?".repeat(25)[1..]));
+}
+
+#[test]
+fn three_runs_with_undecoded_characters_condemn_a_page() {
+    let undecoded = |times: usize| format!("ab{}", "\u{FFFD}".repeat(times));
+    let (four, six) = (undecoded(4), undecoded(6));
+    assert!(needs_ocr(&[PROSE, &four, &four, &four]));
+    assert!(!needs_ocr(&[PROSE, &six, &six]));
+}
+
+/// Codes of a font without its table come out as the letters of Latin-1.
+#[test]
+fn accented_letters_by_themselves_are_no_text() {
+    assert!(needs_ocr(&[PROSE, "ÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕ"]));
+    assert!(!needs_ocr(&[
+        PROSE,
+        "Á côté d'une école à Genève, près de la forêt"
+    ]));
+}
+
+/// Hawaiian, from the Universal Declaration of Human Rights. Its letters are
+/// nowhere near those of English, and four in ten are vowels.
+#[test]
+fn a_language_of_many_vowels_is_not_garbled() {
+    let hawaiian = "Hanau kuokoa ia na kanaka apau loa, a ua kau like ka hanohano a me na pono \
+        kiwila maluna o kakou pakahi. Ua hoopuiwaia ka mea hiki ke hoohalo i ka pololei a me ka \
+        hewa, a o ka pono kekahi e kau aku ai maluna o kekahi, ma ka aoao pili kanaka. ";
+    assert!(!needs_ocr(&[&hawaiian.repeat(2)]));
+}
