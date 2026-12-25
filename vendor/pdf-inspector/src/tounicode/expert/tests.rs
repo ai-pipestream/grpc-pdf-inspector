@@ -1,6 +1,9 @@
-use super::{expert_letter, is_private, standard_sign, ToUnicodeCMap};
+use super::{expert_letter, ToUnicodeCMap};
+use crate::extractor::fonts::parse_encoding_dictionary;
 use crate::glyph_names::{build_glyph_to_unicode_map, glyph_to_char};
+use crate::text_quality::is_private_use_char;
 use crate::text_utils::expand_ligatures;
+use lopdf::{dictionary, Document, Object};
 
 #[test]
 fn the_names_of_styled_letters_are_those_letters() {
@@ -39,11 +42,10 @@ fn the_names_of_styled_letters_are_those_letters() {
 #[test]
 fn only_names_without_a_character_stay_private() {
     let names = build_glyph_to_unicode_map();
-    let read = |name: &str| standard_sign(glyph_to_char(name).expect("a name of the list"));
     let mut left: Vec<&str> = names
         .keys()
         .copied()
-        .filter(|name| is_private(read(name)))
+        .filter(|name| glyph_to_char(name).is_some_and(is_private_use_char))
         .collect();
     left.retain(|name| !name.ends_with("thai") && !name.starts_with("afii"));
     left.sort_unstable();
@@ -88,12 +90,11 @@ fn pieces_of_brackets_and_marks_are_those_of_unicode() {
         ("copyrightsans registersans trademarksans", "©®™"),
     ] {
         let text: String = names.split(' ').filter_map(glyph_to_char).collect();
-        assert_eq!(expand_ligatures(&text), signs, "{names}");
+        assert_eq!(text, signs, "{names}");
     }
-    assert_eq!(
-        expand_ligatures("a\u{F8E5}b\u{F8FF}c\u{E000}"),
-        "a\u{F8E5}b\u{F8FF}c\u{E000}"
-    );
+    // Only a font can say whose a character is. Its text is read as it stands.
+    let left = "a\u{F8E5}b\u{F8EE}c\u{F6D9}d\u{F731}";
+    assert_eq!(expand_ligatures(left), left);
 }
 
 /// What a map says of the codes 1 to 9.
@@ -123,6 +124,30 @@ fn a_map_of_styled_letters_gives_those_letters() {
     // A single character has priority over a range, as in any map.
     let both = "1 beginbfchar <02> <F724> endbfchar 1 beginbfrange <01> <03> <F731> endbfrange";
     assert_eq!(read(both), ["1", "$", "3"]);
+}
+
+/// Everything that Adobe keeps there is a sign of its fonts, whether Unicode
+/// has a character for it or not.
+#[test]
+fn signs_and_accents_of_adobes_stand_beside_its_letters() {
+    for (code, sign) in [
+        ("F8EE", "⎡"),
+        ("F8FE", "⎭"),
+        ("F6D9", "©"),
+        ("F6DB", "™"),
+        ("F8E5", "\u{F8E5}"),
+        ("F6BF", "\u{F6BF}"),
+        ("F6C9", "\u{F6C9}"),
+        ("F6D8", "\u{F6D8}"),
+        ("F6DD", "\u{F6DD}"),
+    ] {
+        let of_a_text = format!("2 beginbfchar <01> <F731> <02> <{code}> endbfchar");
+        assert_eq!(read(&of_a_text), ["1", sign], "{code}");
+        let of_a_range = format!("2 beginbfrange <01> <02> <F731> <03> <03> <{code}> endbfrange");
+        assert_eq!(read(&of_a_range), ["1", "2", sign], "{code}");
+    }
+    let bracket = "1 beginbfrange <01> <03> <F8EE> endbfrange";
+    assert_eq!(read(bracket), ["⎡", "⎢", "⎣"]);
 }
 
 #[test]
@@ -155,12 +180,30 @@ fn the_icons_of_a_font_are_no_letters() {
         let map = format!("{one} {two}");
         assert_eq!(read(&map), [icon, "\u{F731}", "\u{F732}"], "{map}");
     }
-    let mixed = "1 beginbfchar <01> <F6DD> endbfchar 1 beginbfrange <02> <03> <F731> endbfrange";
-    assert_eq!(read(mixed), ["\u{F6DD}", "\u{F731}", "\u{F732}"]);
+    // The piece of a bracket is an icon too where the others are.
+    let walkie_talkie = "2 beginbfchar <01> <F8EF> <02> <E000> endbfchar";
+    assert_eq!(read(walkie_talkie), ["\u{F8EF}", "\u{E000}"]);
     // One by itself can be anything.
     assert_eq!(read("1 beginbfchar <01> <F773> endbfchar"), ["\u{F773}"]);
     let with_a_space = "2 beginbfchar <01> <F773> <02> <0020> endbfchar";
     assert_eq!(read(with_a_space), ["\u{F773}", " "]);
+}
+
+/// Unicode has two more areas for private use, far from the first.
+#[test]
+fn icons_of_the_other_private_areas_are_no_letters_either() {
+    let two = "2 beginbfchar <02> <F731> <03> <F732> endbfchar";
+    for (code, icon) in [
+        ("DB80DC00", "\u{F0000}"),
+        ("DBBFDFFD", "\u{FFFFD}"),
+        ("DBC0DC00", "\u{100000}"),
+        ("DBFFDFFD", "\u{10FFFD}"),
+    ] {
+        let of_a_text = format!("1 beginbfchar <01> <{code}> endbfchar {two}");
+        assert_eq!(read(&of_a_text), [icon, "\u{F731}", "\u{F732}"], "{code}");
+        let of_a_range = format!("1 beginbfrange <01> <01> <{code}> endbfrange {two}");
+        assert_eq!(read(&of_a_range), [icon, "\u{F731}", "\u{F732}"], "{code}");
+    }
 }
 
 /// The hyphen of `FORM 10-K` is one that stands as high as the capitals.
@@ -173,6 +216,15 @@ fn one_among_ordinary_letters_is_no_icon() {
     assert_eq!(read(among_digits), ["-", "0", "1"]);
     let of_a_range = "2 beginbfrange <01> <01> <F6BA> <02> <03> <0030> endbfrange";
     assert_eq!(read(of_a_range), ["-", "0", "1"]);
+    // The letters may come later in the range, and a range may have none.
+    let beside = |range: &str| {
+        let map = format!("1 beginbfchar <01> <F6BA> endbfchar 1 beginbfrange {range} endbfrange");
+        read(&map).remove(0)
+    };
+    assert_eq!(beside("<21> <7E> <0021>"), "-");
+    assert_eq!(beside("<20> <50> <0000>"), "-");
+    assert_eq!(beside("<20> <4F> <0000>"), "\u{F6BA}");
+    assert_eq!(beside("<21> <2F> <0021>"), "\u{F6BA}");
     let logo = "2 beginbfchar <01> <F700> <02> <004B> endbfchar";
     assert_eq!(read(logo), ["\u{F700}", "K"]);
 }
@@ -185,6 +237,9 @@ fn every_row_stands_where_adobe_has_it() {
             .map(|letter| letter.unwrap_or('?'))
             .collect::<String>()
     };
+    // The digits as wide as they look have their 1 elsewhere.
+    let fitted = "\u{F639}\u{F6DC}\u{F63A}\u{F63B}\u{F63C}\u{F63D}\u{F63E}\u{F63F}\u{F640}\u{F641}";
+    assert_eq!(read(fitted), "0123456789");
     // The first and the last of each kind.
     let digits = "\u{F638}\u{F641}\u{F642}\u{F643}\u{F64C}\u{F655}\u{F65E}\u{F661}\u{F66A}";
     assert_eq!(read(digits), "09%090909");
@@ -192,8 +247,28 @@ fn every_row_stands_where_adobe_has_it() {
     assert_eq!(read(signs), "₡¢,.,.(-·");
     let small = "\u{F66D}\u{F670}\u{F684}\u{F69C}\u{F6AC}\u{F6AD}\u{F6BE}\u{F6FA}\u{F6FF}";
     assert_eq!(read(small), "ăǽĳŧżiȷœž");
-    let none = "\u{F637}\u{F6BF}\u{F6DB}\u{F6DD}\u{F700}\u{F720}\u{F73A}\u{F77B}\u{F7F7}\u{F800}A";
-    assert_eq!(read(none), "???????????");
+    let none = "\u{F637}\u{F700}\u{F720}\u{F73A}\u{F77B}\u{F7F7}\u{F800}\u{F8E4}\u{F8FF}A";
+    assert_eq!(read(none), "??????????");
+}
+
+/// Some fonts name their glyphs by the codes. An icon may have such a name, too.
+#[test]
+fn names_that_are_codes_are_read_as_the_codes_of_a_map() {
+    let read = |names: &[&str]| -> String {
+        let names = names.iter().map(|name| Object::from(*name));
+        let mut differences = vec![Object::from(1)];
+        differences.extend(names);
+        let encoding = dictionary! { "Differences" => differences };
+        let read = parse_encoding_dictionary(&Document::new(), &encoding, None);
+        let map = read.expect("an encoding with names").map;
+        (1..=255).filter_map(|code| map.get(&code)).collect()
+    };
+    assert_eq!(read(&["uniF731", "uniF739", "uF6DC"]), "191");
+    assert_eq!(read(&["uniF731", "zerooldstyle"]), "10");
+    assert_eq!(read(&["uniF8EE", "uniF8F0"]), "⎡⎣");
+    assert_eq!(read(&["uniF731", "uniE000"]), "\u{F731}\u{E000}");
+    assert_eq!(read(&["uniF731", "uF0000"]), "\u{F731}\u{F0000}");
+    assert_eq!(read(&["uniF731", "space"]), "\u{F731} ");
 }
 
 /// More private characters than there are, again and again.

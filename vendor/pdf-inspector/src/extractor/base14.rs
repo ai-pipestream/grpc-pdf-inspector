@@ -10,6 +10,8 @@
 //! `_fontdata`), keyed by Unicode char, sorted for binary search.
 //! Generator: scratchpad/gen_base14.py (session tooling, not checked in).
 
+use crate::tounicode::expert::symbol_piece;
+
 /// Width in 1000ths of an em for `c` in the given base-14 font, or `None`
 /// if the font is not one of the base 14 (after name normalization) or the
 /// char has no glyph in its AFM.
@@ -23,10 +25,12 @@ pub(crate) fn base14_char_width(base_font: &str, c: char) -> Option<u16> {
         '\u{00AD}' => '-', // soft hyphen -> hyphen
         _ => c,
     };
-    table
-        .binary_search_by_key(&c, |&(ch, _)| ch)
-        .ok()
-        .map(|i| table[i].1)
+    let width_of = |c: char| {
+        let at = table.binary_search_by_key(&c, |&(ch, _)| ch).ok()?;
+        Some(table[at].1)
+    };
+    // `Symbol` has its pieces of brackets at Adobe's private characters.
+    width_of(c).or_else(|| width_of(symbol_piece(c)?))
 }
 
 /// True when the base font name normalizes to one of the standard 14 fonts.
@@ -604,6 +608,27 @@ mod tests {
         );
         assert!(base14_char_width("ArialMT", 'a').is_some());
         assert!(base14_char_width("TimesNewRomanPSMT", 'a').is_some());
+    }
+
+    /// The names of its glyphs are read as the characters of Unicode.
+    #[test]
+    fn pieces_of_brackets_have_the_widths_of_symbol() {
+        let width = |font, name| {
+            let piece = crate::glyph_names::glyph_to_char(name).expect("a name of the list");
+            base14_char_width(font, piece)
+        };
+        for (name, wide) in [
+            ("bracketlefttp", 384),
+            ("bracerightbt", 494),
+            ("integralex", 686),
+            ("radicalex", 500),
+            ("registersans", 790),
+            ("alpha", 631),
+        ] {
+            assert_eq!(width("Symbol", name), Some(wide), "{name}");
+        }
+        assert_eq!(width("Helvetica", "bracketlefttp"), None);
+        assert_eq!(width("Helvetica", "registered"), Some(737));
     }
 
     #[test]

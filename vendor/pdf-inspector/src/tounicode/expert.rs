@@ -7,37 +7,34 @@
 //! a character for nearly all of them.
 
 use super::ToUnicodeCMap;
+use crate::text_quality::is_private_use_char;
+use crate::types::FontEncodingMap;
 use std::collections::BTreeSet;
 
 /// U+F638 to `dotlessj` (U+F6BE), of which the glyph list has the last alone:
 /// digits and signs of other widths and heights, small capitals with accents,
 /// and brackets and dashes that stand as high as capitals. FontForge's
-/// `adobes_pua_alts` names them.
+/// `adobes_pua_alts` names them. The first is a zero with a stroke. The next
+/// ones are 0 and 2 to 9 as wide as they look: their 1 is `onefitted`, U+F6DC.
 const SET_APART: &str = "0023456789%0123456789₡€ƒ#£¥$¢0123456789,.0123456789,.\
     ăāąǽćčĉċďđĕěėēŋęğĝģġħĥĭĳīįĩĵķĺľļŀńňņŏőōǿŕřŗśşŝșŧťțŭűūųůũẃŵẅẁŷỳźżi()[]{}¡¿«»‹›-–—·ȷ";
 
-/// `onefitted` (U+F6DC) to `Zcaronsmall` (U+F6FF). There is no character for
-/// `rupiah`, the second.
-const STYLED: &str = "1\u{F6DD}—¢¢,,$$--..abdeilmorst˘ˇˆ˙˝łœ˛˚š˜ž";
+/// `copyrightserif` (U+F6D9) to `Zcaronsmall` (U+F6FF). Unicode has nothing
+/// for `rupiah` (U+F6DD).
+const STYLED: &str = "©®™1\u{F6DD}—¢¢,,$$--..abdeilmorst˘ˇˆ˙˝łœ˛˚š˜ž";
 
-/// `copyrightserif` (U+F6D9) to `trademarkserif` (U+F6DB).
-const MARKS: &str = "©®™";
+/// `radicalex` (U+F8E5), for which Unicode has nothing, to `bracerightbt`
+/// (U+F8FE).
+const PIECES: &str = "\u{F8E5}⏐⎯®©™⎛⎜⎝⎡⎢⎣⎧⎨⎩⎪⎮⎞⎟⎠⎤⎥⎦⎫⎬⎭";
 
-/// `arrowvertex` (U+F8E6) to `bracerightbt` (U+F8FE).
-const PIECES: &str = "⏐⎯®©™⎛⎜⎝⎡⎢⎣⎧⎨⎩⎪⎮⎞⎟⎠⎤⎥⎦⎫⎬⎭";
-
-/// The character for one of a row that begins at `first`.
-fn of_row(row: &str, first: char, ch: char) -> Option<char> {
-    let at = u32::from(ch).checked_sub(u32::from(first))?;
-    row.chars().nth(at as usize)
-}
-
-/// The letter, digit or sign that one of an expert font stands for. A small
+/// The letter, digit or sign that one of Adobe's private characters stands
+/// for, or the character itself where Unicode has no other for it. A small
 /// capital stands for a lower-case letter, because that is what it is set for.
 pub(crate) fn expert_letter(ch: char) -> Option<char> {
-    match ch {
-        '\u{F638}'..='\u{F6BE}' => of_row(SET_APART, '\u{F638}', ch),
-        '\u{F6DC}'..='\u{F6FF}' => of_row(STYLED, '\u{F6DC}', ch).filter(|&letter| letter != ch),
+    let (row, first) = match ch {
+        '\u{F638}'..='\u{F6BE}' => (SET_APART, '\u{F638}'),
+        '\u{F6D9}'..='\u{F6FF}' => (STYLED, '\u{F6D9}'),
+        '\u{F8E5}'..='\u{F8FE}' => (PIECES, '\u{F8E5}'),
         // From `exclamsmall` on they are where Latin-1 has them, 0xF700 further on.
         '\u{F721}'
         | '\u{F724}'
@@ -53,56 +50,84 @@ pub(crate) fn expert_letter(ch: char) -> Option<char> {
         | '\u{F7B8}'
         | '\u{F7BF}'
         | '\u{F7E0}'..='\u{F7F6}'
-        | '\u{F7F8}'..='\u{F7FF}' => char::from_u32(u32::from(ch) - 0xF700),
-        _ => None,
+        | '\u{F7F8}'..='\u{F7FF}' => return char::from_u32(u32::from(ch) - 0xF700),
+        // `LL`, `ll` and the accents of capital letters.
+        '\u{F6BF}'..='\u{F6D8}' => return Some(ch),
+        _ => return None,
+    };
+    row.chars().nth((u32::from(ch) - u32::from(first)) as usize)
+}
+
+/// The private character that `Symbol` has for a piece of a bracket.
+pub(crate) fn symbol_piece(ch: char) -> Option<char> {
+    let at = PIECES.chars().position(|piece| piece == ch)?;
+    char::from_u32(0xF8E5 + at as u32)
+}
+
+/// Whether the private characters of a font are Adobe's.
+///
+/// A font of icons has them at codes of its own choice in the same area. So all
+/// of them have to be Adobe's, and there have to be two, or ordinary letters
+/// and digits beside a single one.
+fn are_adobes(mut private: impl Iterator<Item = char>, has_letters: impl FnOnce() -> bool) -> bool {
+    let mut found = BTreeSet::new();
+    let all = private.all(|ch| {
+        found.insert(ch);
+        expert_letter(ch).is_some()
+    });
+    all && (found.len() > 1 || found.len() == 1 && has_letters())
+}
+
+/// Gives the letters that an encoding names by their codes (`uniF731`) their
+/// characters. The names of the glyph list have theirs.
+pub(crate) fn read_expert_names(mut encoding: FontEncodingMap) -> FontEncodingMap {
+    let letters = || encoding.values().copied();
+    if are_adobes(letters().filter(|&ch| is_private_use_char(ch)), || {
+        letters().any(char::is_alphanumeric)
+    }) {
+        for ch in encoding.values_mut() {
+            *ch = expert_letter(*ch).unwrap_or(*ch);
+        }
     }
+    encoding
 }
 
-/// The character for a piece of a tall bracket or for a mark like `©`. Any
-/// other is left as it is.
-pub(crate) fn standard_sign(ch: char) -> char {
-    let marks = of_row(MARKS, '\u{F6D9}', ch);
-    marks
-        .or_else(|| of_row(PIECES, '\u{F8E6}', ch))
-        .unwrap_or(ch)
+/// The characters of a range of codes.
+fn all_of(&(first, last, base): &(u16, u16, u32)) -> std::ops::RangeInclusive<u32> {
+    base..=base.saturating_add(u32::from(last.saturating_sub(first)))
 }
 
-fn is_private(ch: char) -> bool {
-    ('\u{E000}'..='\u{F8FF}').contains(&ch)
-}
-
-/// The private characters among those of a range of codes.
-fn private_ones(&(first, last, base): &(u16, u16, u32)) -> impl Iterator<Item = char> {
-    let end = base.saturating_add(u32::from(last.saturating_sub(first)));
-    (base.max(0xE000)..=end.min(0xF8FF)).filter_map(char::from_u32)
+/// The private ones among them.
+fn private_ones(range: &(u16, u16, u32)) -> impl Iterator<Item = char> {
+    let all = all_of(range);
+    [
+        (0xE000, 0xF8FF),
+        (0xF_0000, 0xF_FFFD),
+        (0x10_0000, 0x10_FFFD),
+    ]
+    .into_iter()
+    .flat_map(move |(first, last)| *all.start().max(&first)..=*all.end().min(&last))
+    .filter_map(char::from_u32)
 }
 
 impl ToUnicodeCMap {
     fn has_ordinary_letters(&self) -> bool {
-        let of_ranges = self
-            .ranges
-            .iter()
-            .filter_map(|range| char::from_u32(range.2));
+        // Of 49 characters of ASCII or Latin-1 one is a letter or a digit.
+        let of_ranges = self.ranges.iter().flat_map(|range| all_of(range).take(49));
         let of_texts = self.char_map.values().flat_map(|text| text.chars());
-        of_ranges.chain(of_texts).any(char::is_alphanumeric)
+        of_ranges
+            .filter_map(char::from_u32)
+            .chain(of_texts)
+            .any(char::is_alphanumeric)
     }
 
     /// Gives the letters of an expert font their characters.
-    ///
-    /// A font of icons has them at codes of its own choice in the same area. So
-    /// all private characters of a map have to be Adobe's, and there have to be
-    /// two of them, or ordinary letters and digits beside a single one.
     pub(super) fn read_expert_letters(&mut self) {
-        let mut found = BTreeSet::new();
-        let mut is_expert = |ch: char| {
-            found.insert(ch);
-            expert_letter(ch).is_some()
-        };
-        let mut texts = self.char_map.values().flat_map(|text| text.chars());
-        let all = texts.all(|ch| !is_private(ch) || is_expert(ch))
-            && self.ranges.iter().flat_map(private_ones).all(is_expert);
-        let are_enough = found.len() > 1 || found.len() == 1 && self.has_ordinary_letters();
-        if !all || !are_enough {
+        let of_texts = self.char_map.values().flat_map(|text| text.chars());
+        let private = of_texts
+            .filter(|&ch| is_private_use_char(ch))
+            .chain(self.ranges.iter().flat_map(private_ones));
+        if !are_adobes(private, || self.has_ordinary_letters()) {
             return;
         }
         for text in self.char_map.values_mut() {

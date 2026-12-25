@@ -738,7 +738,7 @@ fn token_has_cid_control(token: &str) -> bool {
     total >= 5 && c1_control >= 2 && c1_control * 20 >= total
 }
 
-fn is_private_use_char(ch: char) -> bool {
+pub(crate) fn is_private_use_char(ch: char) -> bool {
     matches!(
         ch as u32,
         0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD

@@ -1,7 +1,7 @@
 //! Font width parsing, encoding, and text decoding.
 
 use crate::glyph_names::glyph_to_char;
-use crate::tounicode::FontCMaps;
+use crate::tounicode::{expert::read_expert_names, FontCMaps};
 use crate::types::{FontEncodingMap, FontWidthInfo, PageFontEncodings, PageFontWidths};
 use log::debug;
 use lopdf::{Document, Encoding, Object, ObjectId};
@@ -926,7 +926,7 @@ pub(crate) fn parse_encoding_dictionary(
     }
 
     Some(EncodingResult {
-        map: encoding_map,
+        map: read_expert_names(encoding_map),
         gid_codes,
     })
 }

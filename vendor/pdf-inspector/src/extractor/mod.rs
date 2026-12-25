@@ -5,7 +5,7 @@
 mod base14;
 mod content_decode;
 pub(crate) mod content_stream;
-mod fonts;
+pub(crate) mod fonts;
 mod gutters;
 mod layout;
 mod links;
