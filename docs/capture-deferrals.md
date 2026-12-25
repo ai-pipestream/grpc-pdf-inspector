@@ -73,8 +73,8 @@ unpatched first, so the vendoring can be diffed against the crates.io
 tarball on its own, and each patch is a commit of its own on top of it.
 Every patch is an additive visibility change: nothing that was public
 changed shape, no threshold moved, and the crate parses exactly what it
-parsed before. `vendor/pdf-inspector/README.md` is the map;
-`AGENTS.md` has the rules for touching it.
+parsed before. `vendor/pdf-inspector/README.md` is the map, and says under
+"How the patches are kept auditable" what holds for a new one.
 
 **D18 — invisible text (render mode 3).** The content-stream walker
 recognised invisible text and took a parameter controlling whether to keep
@@ -498,6 +498,51 @@ runs to the next (about 7,700 runs, a table that came out as one paragraph,
   the modules' own go 50,000 levels and 100,000 runs deep on a stack of 128
   KB, and hold `page_tree` against lopdf on 3,000 made-up page trees.
 
+**Real-corpus run (2026-12-25): sound pages called garbled.** One page
+called garbled is one more page for OCR, and it takes the whole document off
+the route that needs no models. Of the 14 pages of ParseBench that were
+called so, seven are sound: a rate table whose columns are named `2 D O2 2 D
+C2`, a table of premiums, and five statistical and financial tables whose
+leaders have a space between their dots. In DocLayNet it was manuals that
+draw their tables with `+---+`, programs and equations.
+
+- *Patch* `d6539da`: `src/text_quality.rs`. One run of signs condemned its
+  page; now such runs have to be a fifth of it (over 35,900 pages they are
+  at most 18 per cent of a sound page and at least 26 of one whose fonts
+  decode to nothing), or the page as a whole has to be mostly signs.
+  Letters that are no language have to be none in words of four letters and
+  more as well. A page of rare symbols is sound when its letters read as a
+  language and fewer than one in ten of its words has a sign between two
+  letters. A dollar between letters is a lost space only where different
+  words stand before it.
+- *Measured* in what the service sends, with the patch below: pages called
+  garbled went from 14 to 7 of 503 (ParseBench), from 59 to 29 of 4,999
+  (DocLayNet's test pages), from 203 to 49 of 29,614 (its training pages),
+  from 3 to 1 of 2,863 (other real documents) and stayed at 1 of 868
+  (research papers). The 100 court opinions of the entry on symbol soup went
+  from 999 to 1,005 of their 2,307 pages. A dump of the same texts was
+  checked by its words: of 203 pages that are no longer garbled, 199 share 60
+  to 100 per cent of their words with other pages, and the other four hold
+  formulas, values and the rules of a grammar.
+- *Tests*: the crate's `text_quality/tests.rs`, with sound pages and garbled
+  ones for each rule.
+
+**Real-corpus run (2026-12-25): letters of expert fonts.** The numbers of an
+annual report set in old-style digits came out as empty boxes: Adobe's glyph
+list gives `oneoldstyle` the private character U+F731, and the ToUnicode map
+that a producer writes from it says the same.
+
+- *Patch* `f06e5c9`: `src/tounicode/expert.rs`. Old-style digits, small
+  capitals (as the lower-case letters they are set for), raised and lowered
+  letters, and the pieces of tall brackets have the characters they stand
+  for. In a ToUnicode map only when all of its private characters are
+  Adobe's, because a font of icons has codes of its own there.
+- *Measured*: pages with private characters went from 16 to 0 of the 868 of
+  papers, from 46 to 0 of DocLayNet's 4,993 test pages and from 254 to 12 of
+  its 29,544 training pages; what is left there are icons.
+- *Tests*: the crate's `tounicode/expert/tests.rs`; `tests/expert_letters.rs`
+  reads a report through a running server.
+
 ### What the patches did not change
 
 The FULL layout verdict and the per-page OCR reasons are computed from the
@@ -526,10 +571,10 @@ and not worth doing yet.
 
 Several of these say "the crate does not emit it". That is no longer a wall,
 because the crate is vendored and patchable here; it is a cost. The bar for
-a patch is the one in `AGENTS.md`: additive, visible in its own commit, and
-never a change to what the crate parses. A row below that needs the crate to
-compute something new rather than to return something it already computes is
-the one to be careful with.
+a patch is the one in the crate's README: additive, visible in its own
+commit, and never a change to what the crate parses. A row below that needs
+the crate to compute something new rather than to return something it already
+computes is the one to be careful with.
 
 - **Sub- and superscript.** The extractor computes them from font-size
   ratio plus baseline offset and uses the result only for spacing, so
