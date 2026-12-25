@@ -24,6 +24,14 @@ struct Server {
     _said: BufReader<ChildStderr>,
 }
 
+/// An address whose port was free a moment ago.
+fn free_address() -> String {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port")
+        .to_string()
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -101,13 +109,19 @@ async fn parse(client: &mut PdfParseServiceClient<Channel>, pdf: &[u8]) -> usize
     pages
 }
 
+/// The line is what this test and every script wait for.
+#[test]
+fn the_server_takes_connections_once_it_says_that_it_listens() {
+    for _ in 0..40 {
+        let addr = free_address();
+        let _server = Server::start(&addr);
+        std::net::TcpStream::connect(&addr).expect("connect right after the line");
+    }
+}
+
 #[tokio::test]
 async fn the_memory_goes_back_once_the_server_is_idle() {
-    // A port that was free a moment ago.
-    let addr = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("a free port")
-        .to_string();
+    let addr = free_address();
     let server = Server::start(&addr);
     let channel = Channel::from_shared(format!("http://{addr}"))
         .expect("an address")
@@ -120,6 +134,7 @@ async fn the_memory_goes_back_once_the_server_is_idle() {
     let small = common::text_pdf(1, 50, "small");
     assert_eq!(parse(&mut client, &small).await, 1);
     let before = server.held();
+    let resident = server.mebibytes("VmRSS");
 
     const PAGES: u32 = 400;
     let big = common::text_pdf(PAGES, 2_000, "big");
@@ -132,25 +147,26 @@ async fn the_memory_goes_back_once_the_server_is_idle() {
     while let Some(pages) = calls.join_next().await {
         assert_eq!(pages.expect("the call"), PAGES as usize);
     }
-    // No second has passed yet, so nothing has been handed back.
-    let kept = server
-        .held()
-        .checked_sub(before)
+    // The peak, which stays what it was even when a machine is so slow that
+    // memory went back before this line.
+    let took = server
+        .mebibytes("VmHWM")
+        .checked_sub(resident)
         .expect("more than before the documents");
-    assert!(kept > 40, "{kept} MiB kept tests little");
+    assert!(took > 40, "{took} MiB more tests little");
 
     // Not all of it: glibc keeps the unused end of each thread's heap.
-    let limit = before + kept / 2;
+    let limit = before + took / 2;
     let give_up = Instant::now() + Duration::from_secs(30);
     let mut after = server.held();
     while after > limit && Instant::now() < give_up {
         tokio::time::sleep(Duration::from_millis(100)).await;
         after = server.held();
     }
-    println!("{before} MiB before, {kept} MiB more right after, {after} MiB when idle");
+    println!("{before} MiB before, up to {took} MiB more, {after} MiB when idle");
     assert!(
         after <= limit,
-        "{before} MiB before the documents, {kept} MiB more right after them, {after} MiB when idle"
+        "{before} MiB before the documents, up to {took} MiB more with them, {after} MiB when idle"
     );
     assert_eq!(parse(&mut client, &small).await, 1, "it still serves");
 }
