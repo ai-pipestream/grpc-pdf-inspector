@@ -2967,9 +2967,9 @@ use grpc_pdf_inspector::limits::Limits;
 use grpc_pdf_inspector::metrics::Metrics;
 use grpc_pdf_inspector::proto::v1 as pb;
 use grpc_pdf_inspector::proto::v1::pdf_parse_service_client::PdfParseServiceClient;
-use grpc_pdf_inspector::service::PdfGrpc;
+use grpc_pdf_inspector::service::{PdfGrpc, server};
 use tokio_stream::wrappers::TcpListenerStream;
-use tonic::transport::{Channel, Endpoint, Server};
+use tonic::transport::{Channel, Endpoint};
 
 /// A running server plus a client connected to it.
 pub struct Harness {
@@ -3012,7 +3012,7 @@ pub async fn start_with_service_and_endpoint(
     let metrics = Metrics::new();
     let service = build(Arc::clone(&metrics)).into_service();
     tokio::spawn(async move {
-        Server::builder()
+        server(65_535)
             .add_service(service)
             .serve_with_incoming(TcpListenerStream::new(listener))
             .await

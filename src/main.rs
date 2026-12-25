@@ -13,7 +13,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
 
 use grpc_pdf_inspector::idle_trim;
@@ -21,7 +20,7 @@ use grpc_pdf_inspector::limits::{InvalidLimit, Limits, ServerSettings};
 use grpc_pdf_inspector::logging;
 use grpc_pdf_inspector::metrics::{self, Metrics};
 use grpc_pdf_inspector::proto::{self, v1 as pb};
-use grpc_pdf_inspector::service::PdfGrpc;
+use grpc_pdf_inspector::service::{PdfGrpc, server};
 
 /// Default listen address when `GRPC_PDF_ADDR` is not set.
 const DEFAULT_ADDR: &str = "0.0.0.0:50067";
@@ -116,12 +115,7 @@ async fn serve(limits: Limits, settings: ServerSettings) -> Result<(), Box<dyn s
         limits.max_concurrent_parses,
     );
 
-    Server::builder()
-        .http2_keepalive_interval(Some(Duration::from_secs(30)))
-        .http2_keepalive_timeout(Some(Duration::from_secs(10)))
-        .initial_stream_window_size(window)
-        .initial_connection_window_size(window)
-        .max_concurrent_streams(1024)
+    server(window)
         .add_service(health_service)
         .add_service(reflection)
         .add_service(pdf)

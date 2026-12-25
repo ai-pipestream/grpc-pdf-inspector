@@ -24,6 +24,10 @@ pub struct Metrics {
     parses_succeeded: AtomicU64,
     /// `ParsePdf` calls that ended with a gRPC error status.
     parses_failed: AtomicU64,
+    /// `ParsePdf` calls that were not done when the deadline their caller set
+    /// had passed, whatever they were doing. One that had begun its parse is
+    /// also counted in `parses_failed`.
+    caller_deadlines_passed: AtomicU64,
     /// `page` events emitted.
     pages_emitted: AtomicU64,
     /// Bytes received on request streams.
@@ -43,6 +47,8 @@ pub struct Snapshot {
     pub parses_succeeded: u64,
     /// See [`Metrics::parses_failed`].
     pub parses_failed: u64,
+    /// See [`Metrics::caller_deadlines_passed`].
+    pub caller_deadlines_passed: u64,
     /// See [`Metrics::pages_emitted`].
     pub pages_emitted: u64,
     /// See [`Metrics::bytes_uploaded`].
@@ -75,6 +81,11 @@ impl Metrics {
         self.parses_failed.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Count a call that ran out of the time its caller gave it.
+    pub fn deadline_passed(&self) {
+        self.caller_deadlines_passed.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Count one emitted `page` event and its markdown bytes.
     pub fn page_emitted(&self, markdown_bytes: u64) {
         self.pages_emitted.fetch_add(1, Ordering::Relaxed);
@@ -105,6 +116,7 @@ impl Metrics {
             parses_started: self.parses_started.load(Ordering::Relaxed),
             parses_succeeded: self.parses_succeeded.load(Ordering::Relaxed),
             parses_failed: self.parses_failed.load(Ordering::Relaxed),
+            caller_deadlines_passed: self.caller_deadlines_passed.load(Ordering::Relaxed),
             pages_emitted: self.pages_emitted.load(Ordering::Relaxed),
             bytes_uploaded: self.bytes_uploaded.load(Ordering::Relaxed),
             markdown_bytes_emitted: self.markdown_bytes_emitted.load(Ordering::Relaxed),
@@ -119,11 +131,12 @@ impl std::fmt::Display for Snapshot {
         write!(
             f,
             "grpc-pdf-inspector metrics parses_started={} parses_succeeded={} \
-             parses_failed={} pages_emitted={} bytes_uploaded={} markdown_bytes_emitted={} \
+             parses_failed={} caller_deadlines_passed={} pages_emitted={} bytes_uploaded={} markdown_bytes_emitted={} \
              parser_passes={}",
             self.parses_started,
             self.parses_succeeded,
             self.parses_failed,
+            self.caller_deadlines_passed,
             self.pages_emitted,
             self.bytes_uploaded,
             self.markdown_bytes_emitted,

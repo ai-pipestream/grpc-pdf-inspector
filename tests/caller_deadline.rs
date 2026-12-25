@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A call ends at the deadline that its caller set on it, whatever it is doing
+//! then, and says so.
+
+mod common;
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use grpc_pdf_inspector::proto::v1 as pb;
+use grpc_pdf_inspector::proto::v1::pdf_parse_service_client::PdfParseServiceClient;
+use grpc_pdf_inspector::service::{PdfGrpc, server};
+use grpc_pdf_inspector::{Limits, Metrics};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
+use tonic::{Code, Request, Status};
+
+const PAGES: u32 = 300;
+
+/// A connection that leaves a call's deadline to the server.
+///
+/// tonic's channel runs a timer of its own for `grpc-timeout` until the
+/// response opens, and which of the two ends first is a race the server cannot
+/// win every time.
+#[derive(Clone)]
+struct Untimed(hyper::client::conn::http2::SendRequest<tonic::body::Body>);
+
+impl tower_service::Service<hyper::Request<tonic::body::Body>> for Untimed {
+    type Response = hyper::Response<hyper::body::Incoming>;
+    type Error = hyper::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.0.poll_ready(cx)
+    }
+
+    fn call(&mut self, request: hyper::Request<tonic::body::Body>) -> Self::Future {
+        Box::pin(self.0.send_request(request))
+    }
+}
+
+struct Harness {
+    client: PdfParseServiceClient<Untimed>,
+    metrics: Arc<Metrics>,
+}
+
+async fn start(limits: Limits) -> Harness {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("an address");
+    let metrics = Metrics::new();
+    let service = PdfGrpc::with_metrics(limits, Arc::clone(&metrics)).into_service();
+    tokio::spawn(
+        server(65_535)
+            .add_service(service)
+            .serve_with_incoming(TcpListenerStream::new(listener)),
+    );
+    Harness {
+        client: connect(addr).await,
+        metrics,
+    }
+}
+
+async fn connect(addr: SocketAddr) -> PdfParseServiceClient<Untimed> {
+    let socket = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    let (sender, connection) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+        .handshake(TokioIo::new(socket))
+        .await
+        .expect("handshake");
+    tokio::spawn(connection);
+    let origin = format!("http://{addr}").parse().expect("an address");
+    PdfParseServiceClient::with_origin(Untimed(sender), origin)
+}
+
+fn options() -> pb::ParsePdfRequest {
+    pb::ParsePdfRequest {
+        frame: Some(pb::parse_pdf_request::Frame::Options(
+            pb::PdfOptions::default(),
+        )),
+    }
+}
+
+fn chunk(bytes: &[u8]) -> pb::ParsePdfRequest {
+    pb::ParsePdfRequest {
+        frame: Some(pb::parse_pdf_request::Frame::Chunk(bytes.to_vec())),
+    }
+}
+
+/// What a finished call says: when its response opened, how many pages came
+/// and how it ended.
+struct Ended {
+    opened: Duration,
+    total: Duration,
+    pages: usize,
+    outcome: Result<(), Status>,
+}
+
+/// Send `frames` in a call with `timeout`. The upload stays open afterwards
+/// unless `finished`.
+async fn call(
+    harness: &Harness,
+    frames: Vec<pb::ParsePdfRequest>,
+    finished: bool,
+    timeout: Option<&str>,
+) -> Ended {
+    let (sender, outbound) = mpsc::channel(frames.len().max(1));
+    for frame in frames {
+        sender.try_send(frame).expect("room for every frame");
+    }
+    let hold_open = (!finished).then_some(sender);
+    let mut request = Request::new(ReceiverStream::new(outbound));
+    if let Some(timeout) = timeout {
+        let value = timeout.parse().expect("a header value");
+        request.metadata_mut().insert("grpc-timeout", value);
+    }
+    let started = Instant::now();
+    let mut client = harness.client.clone();
+    let mut ended = Ended {
+        opened: Duration::ZERO,
+        total: Duration::ZERO,
+        pages: 0,
+        outcome: Ok(()),
+    };
+    ended.outcome = async {
+        let mut stream = client.parse_pdf(request).await?.into_inner();
+        ended.opened = started.elapsed();
+        while let Some(response) = stream.message().await? {
+            if let Some(pb::parse_pdf_response::Event::Page(_)) = response.event {
+                ended.pages += 1;
+            }
+        }
+        Ok(())
+    }
+    .await;
+    ended.total = started.elapsed();
+    drop(hold_open);
+    ended
+}
+
+/// The call was ended by its caller's deadline, `during` something.
+fn assert_passed(ended: &Ended, during: &str) {
+    let status = ended.outcome.as_ref().expect_err("the deadline had passed");
+    assert_eq!(status.code(), Code::DeadlineExceeded, "{status:?}");
+    assert_eq!(
+        status.message(),
+        format!("the call's deadline passed {during}")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_parse_ends_at_its_callers_deadline() {
+    let harness = start(Limits::default()).await;
+    let pdf = common::text_pdf(PAGES, 300, "caller-marker");
+    let frames = vec![options(), chunk(&pdf)];
+    let whole = call(&harness, frames.clone(), true, None).await;
+    whole.outcome.expect("the document parses");
+    assert_eq!(whole.pages, PAGES as usize);
+    assert_eq!(harness.metrics.snapshot().caller_deadlines_passed, 0);
+
+    let third = whole.opened + (whole.total - whole.opened) / 3;
+    let timeout = format!("{}m", third.as_millis());
+    let cut = call(&harness, frames, true, Some(&timeout)).await;
+    assert_passed(&cut, "during the parse");
+    assert!(cut.pages < PAGES as usize, "every page came");
+    let counted = harness.metrics.snapshot();
+    assert_eq!(counted.caller_deadlines_passed, 1, "{counted}");
+    assert_eq!((counted.parses_succeeded, counted.parses_failed), (1, 1));
+}
+
+#[tokio::test]
+async fn a_call_ends_at_its_callers_deadline_before_the_parse_too() {
+    let harness = start(Limits {
+        max_concurrent_parses: 1,
+        ..Limits::default()
+    })
+    .await;
+    let nothing = call(&harness, vec![], false, Some("200m")).await;
+    assert_passed(&nothing, "before its options arrived");
+    let half = call(
+        &harness,
+        vec![options(), chunk(b"%PDF")],
+        false,
+        Some("200m"),
+    )
+    .await;
+    assert_passed(&half, "while its upload was still arriving");
+    assert_eq!(harness.metrics.snapshot().caller_deadlines_passed, 2);
+
+    // The slot of that call is free again, and one that waits for a slot does
+    // not wait for longer than its caller.
+    let pdf = common::text_pdf(2, 20, "slot-marker");
+    let whole = call(&harness, vec![options(), chunk(&pdf)], true, Some("1M")).await;
+    whole.outcome.expect("a slot is free");
+    let holder = call(&harness, vec![options(), chunk(b"%PDF")], false, Some("5S"));
+    let waiter = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        call(&harness, vec![options(), chunk(&pdf)], true, Some("200m")).await
+    };
+    let waited = tokio::select! {
+        waited = waiter => waited,
+        _ = holder => panic!("the slot was to be held for five seconds"),
+    };
+    assert_passed(&waited, "while it waited for a parse slot");
+}
+
+#[tokio::test]
+async fn the_servers_own_shorter_limit_keeps_its_name() {
+    let harness = start(Limits {
+        max_parse_time: Duration::from_nanos(1),
+        ..Limits::default()
+    })
+    .await;
+    let pdf = common::text_pdf(2, 20, "budget-marker");
+    let ended = call(&harness, vec![options(), chunk(&pdf)], true, Some("1M")).await;
+    let status = ended.outcome.expect_err("no call fits into a nanosecond");
+    assert_eq!(status.code(), Code::DeadlineExceeded, "{status:?}");
+    assert!(
+        status.message().contains("GRPC_PDF_MAX_PARSE_SECONDS"),
+        "{status:?}"
+    );
+    assert_eq!(harness.metrics.snapshot().caller_deadlines_passed, 0);
+}
+
+#[tokio::test]
+async fn a_timeout_that_is_none_is_refused() {
+    let harness = start(Limits::default()).await;
+    let ended = call(&harness, vec![options()], true, Some("5 minutes")).await;
+    let status = ended.outcome.expect_err("not a gRPC timeout");
+    assert_eq!(status.code(), Code::InvalidArgument, "{status:?}");
+    assert!(status.message().contains("grpc-timeout"), "{status:?}");
+}

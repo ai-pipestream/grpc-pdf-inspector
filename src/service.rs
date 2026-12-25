@@ -12,7 +12,7 @@
 //! slow reader slows the parser rather than growing a queue behind it.
 
 use std::collections::VecDeque;
-use std::future::Future as _;
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,12 +24,35 @@ use tokio::sync::mpsc;
 use tokio::time::Sleep;
 use tokio_stream::Stream;
 use tokio_stream::wrappers::ReceiverStream;
-use tonic::{Request, Response, Status, Streaming};
+use tonic::service::InterceptorLayer;
+use tonic::transport::Server;
+use tonic::{Code, Request, Response, Status, Streaming};
+use tower_layer::{Identity, Stack};
 
+use crate::deadline::{CallDeadline, note_arrival};
 use crate::limits::{Limits, MAX_TIME_BUDGET_SECONDS};
 use crate::metrics::Metrics;
 use crate::parse::{self, Outcome, Sink};
 use crate::proto::v1 as pb;
+
+/// The server every call goes through, with `window` as the HTTP/2 window of a
+/// stream and of a connection.
+///
+/// It notes when each call arrives, which the deadlines count from. The binary
+/// and the tests both start from here, so that neither can leave that out. What
+/// holds for a socket belongs to the listener they bring.
+pub fn server(window: u32) -> Server<Stack<InterceptorLayer<NoteArrival>, Identity>> {
+    Server::builder()
+        .http2_keepalive_interval(Some(Duration::from_secs(30)))
+        .http2_keepalive_timeout(Some(Duration::from_secs(10)))
+        .initial_stream_window_size(window)
+        .initial_connection_window_size(window)
+        .max_concurrent_streams(1024)
+        .layer(InterceptorLayer::new(note_arrival as NoteArrival))
+}
+
+/// The type of [`note_arrival`].
+pub type NoteArrival = fn(Request<()>) -> Result<Request<()>, Status>;
 
 /// Events buffered on the outbound channel before the parser has to wait.
 ///
@@ -259,12 +282,18 @@ impl pb::pdf_parse_service_server::PdfParseService for PdfGrpc {
         &self,
         request: Request<Streaming<pb::ParsePdfRequest>>,
     ) -> Result<Response<Self::ParsePdfStream>, Status> {
+        let call = CallDeadline::of(&request)?;
         let mut inbound = request.into_inner();
 
         // Options first, so every way the request can be rejected outright is
         // resolved before the response stream opens. Once it is open, only the
         // parse can end it badly.
-        let options = match inbound.message().await? {
+        let first = self
+            .in_time(&call, "before its options arrived", async {
+                inbound.message().await
+            })
+            .await?;
+        let options = match first {
             Some(pb::ParsePdfRequest {
                 frame: Some(pb::parse_pdf_request::Frame::Options(options)),
             }) => options,
@@ -285,20 +314,28 @@ impl pb::pdf_parse_service_server::PdfParseService for PdfGrpc {
         // counts every buffered upload rather than only the ones being
         // parsed. A call waiting for a slot holds nothing but what the
         // transport's flow-control window lets its client send ahead.
-        let permit = Arc::clone(&self.parse_slots)
-            .acquire_owned()
-            .await
-            .map_err(|_| Status::unavailable("the server is shutting down"))?;
+        let slots = Arc::clone(&self.parse_slots);
+        let permit = self
+            .in_time(&call, "while it waited for a parse slot", async {
+                let permit = slots.acquire_owned().await;
+                permit.map_err(|_| Status::unavailable("the server is shutting down"))
+            })
+            .await?;
         // The call's time budget starts with its slot, and the upload
         // spends it too: the slot is what the budget protects. The upload
         // has a shorter budget of its own inside it, so a client trickling
-        // bytes cannot keep the slot for the whole parse budget.
+        // bytes cannot keep the slot for the whole parse budget. A caller
+        // that set a shorter deadline is not waiting any longer than that.
         let admitted = Instant::now();
         let deadline = deadline_after(admitted, self.limits.max_parse_time);
         let upload_deadline = deadline.min(deadline_after(admitted, self.limits.max_upload_time));
 
         let bytes = self
-            .receive(&mut inbound, deadline, upload_deadline)
+            .in_time(
+                &call,
+                "while its upload was still arriving",
+                self.receive(&mut inbound, deadline, upload_deadline),
+            )
             .await?;
 
         // The call's limits: how far the document may inflate, how long the
@@ -310,7 +347,7 @@ impl pb::pdf_parse_service_server::PdfParseService for PdfGrpc {
         let guard = self
             .limits
             .parse_guard()
-            .with_deadline(deadline)
+            .with_deadline(call.at().map_or(deadline, |at| deadline.min(at.into_std())))
             .with_cancel(Arc::clone(&cancel));
 
         self.metrics.parse_started();
@@ -348,7 +385,17 @@ impl pb::pdf_parse_service_server::PdfParseService for PdfGrpc {
                 }
                 Ok(Outcome::Abandoned) => {
                     metrics.parse_failed();
+                    if call.passed() {
+                        metrics.deadline_passed();
+                    }
                     None
+                }
+                Ok(Outcome::Failed(status))
+                    if status.code() == Code::DeadlineExceeded && call.passed() =>
+                {
+                    metrics.parse_failed();
+                    metrics.deadline_passed();
+                    Some(call.exceeded("during the parse"))
                 }
                 Ok(Outcome::Failed(status)) => {
                     metrics.parse_failed();
@@ -401,6 +448,22 @@ impl pb::pdf_parse_service_server::PdfParseService for PdfGrpc {
 }
 
 impl PdfGrpc {
+    /// Run `work` until the caller's deadline, and count the call when that
+    /// comes first. `during` says what the call was doing.
+    async fn in_time<T>(
+        &self,
+        call: &CallDeadline,
+        during: &str,
+        work: impl Future<Output = Result<T, Status>>,
+    ) -> Result<T, Status> {
+        let done = call.bound(during, work).await;
+        if matches!(&done, Err(status) if status.code() == Code::DeadlineExceeded) && call.passed()
+        {
+            self.metrics.deadline_passed();
+        }
+        done
+    }
+
     /// Drain the request stream into one buffer, enforcing the upload cap.
     ///
     /// The buffer is unavoidable: a PDF's cross-reference table lives at the
