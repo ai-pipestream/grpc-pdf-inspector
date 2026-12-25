@@ -265,7 +265,15 @@ fn a_page_does_not_go_on_with_the_last_one() {
 #[test]
 fn signs_that_stand_for_words_are_soup_beside_any_text() {
     let runs = |word: &'static str| [&[PROSE, PROSE], [word; 80].as_slice()].concat();
-    for soup in ["!\"!9\"5&%", "%&%%&!", "!\"5&", "!9\"5&", "![@]#"] {
+    for soup in [
+        "!\"!9\"5&%",
+        "%&%%&!",
+        "!\"5&",
+        "!9\"5&",
+        "![@]#",
+        "+$#1*2^3",
+        "+$$#1*2^3",
+    ] {
         assert!(needs_ocr(&runs(soup)), "{soup}");
     }
     // Two kinds of sign draw a table, and a program has them among its letters.
@@ -286,47 +294,153 @@ fn signs_that_stand_for_words_are_soup_beside_any_text() {
 
 #[test]
 fn a_formula_has_its_signs_where_they_mean_something() {
-    let is_one = |shape: &str, sign: char| is_formula(&shape.replace('_', &sign.to_string()));
-    for shape in [
+    for word in [
         "5!*3+2%4=2",
         "1+~!2",
-        "!~1&2",
+        "!~!1&2",
         "5%!3|~2",
-        "5!%3",
-        ".5!!.",
-        "$5*#3",
+        "=-$5+3!!",
+        "(5!)!*{[3^4]}",
+        "|2²-5|*3^2",
+        "|12|+|34|*|56|",
+        "||1.2||+||3||*||0.8||",
+        "+|1-2|*|34|^|5-6|",
+        "5*(3-2)4^2&1",
+        "5+[]*3^2",
+        "!|5|&1!=3²!*2",
+        "5~10",
+        "3+.5*2^2",
+        "√1'000_000",
+        "٥*٣+٢^٢",
+        "1.5*10^3+/-0.2*10^3",
+        "1.5*10^3+/−0.2*10^3",
+        "1.5*10^3+/–0.2*10^3",
+        // Money, weights and numbers of things.
+        "$.50+$-3*2",
+        "$½*#3",
+        "5$*3#+2",
+        // With a blank to fill in, and broken at the end of a line.
+        "3*?+_*2^2",
+        "5+...*3^2=",
+        "1*2+3^",
+        // Set in Markdown and TeX.
+        "**1*2+3^4**",
+        "`1*2+3^4`,",
+        "(\"1*2+3^4\").",
+        "[\"1*2+3^4\"]",
+        "$1*2+3^4$.",
+        r"\[1*2+3^4\]",
+        r"&=1\*2+3\^4\\",
+        r"$1$&$-2^3$\\",
+        // Values with marks of footnotes.
+        "0.45*#&",
+        "0.45@*#",
+        "(1,234^†$)",
+        "12.5%*#$,",
     ] {
-        assert!(is_formula(shape), "{shape}");
+        assert!(is_formula(word), "{word}");
     }
-    for shape in [
-        "!9\"5&", "5+!", "5@3", "5!3", "5~3", "5#3", "%5", "5+%3", "+=", "![@]#",
+    for word in [
+        "!9\"5&",
+        "\"5*3^2+1",
+        "5*3^2+1\"",
+        "+$#1*2^3",
+        "+$$#1*2^3",
+        "+!#3*2",
+        "$-#5",
+        "$+#5",
+        "#~$5",
+        "$!#5",
+        "$-*5",
+        "$*5+3^2",
+        "$?5",
+        "5!3",
+        "5!$3",
+        "5#3",
+        "5$3",
+        "5@3",
+        r"5\3",
+        "0.45*#&$@",
+        "5+_$3",
+        "{5}$3",
+        "5*%3",
+        "0.45*#\"",
+        "5+!",
+        "5=$=3",
+        "+=",
+        "![@]#",
+        "*&",
+        "*",
     ] {
-        assert!(!is_formula(shape), "{shape}");
+        assert!(!is_formula(word), "{word}");
     }
-    for shape in ["**1*2+3^4**", "(5!)!*{[3^4]}"] {
-        assert!(is_formula(shape), "{shape}");
+    // Each sign in the place of `_`, where it can stand and where it cannot.
+    for (signs, right, wrong) in [
+        ("*/^&", "5_3 5__3 5!_3 5%_3 5²_3 5_!3 5_=", "{_5} 5+_3 $_5"),
+        ("+-", "5_3 _5 5!_3 5*_3 5=_3 5_~3 $_5 5_=", "5_*3"),
+        ("%", "5_3 5_ 5!_3 5²_3 5_!3 5_*3", "_5 5+_3 $_5"),
+        (",;:", "5_3 5_ _5 5!_3 5²_3 5_!3 5_*3", "5+_3 $_5"),
+        ("<=>?", "5_3 5_ _5 5!_3 5*_3 5_*3 5_!3", "$_5"),
+        ("|", "5_3 5_ _5 5!_3 5*_3 5_*3 5_!3 $_5", "5*_*3"),
+        ("²√×−", "5_3 5_ _5 5!_3 5*_3 5_*3 5_!3 $_5", ""),
+        ("*#&$@^+~", "5#@_", ""),
+    ] {
+        for sign in signs.chars().map(String::from) {
+            for (words, is_right) in [(right, true), (wrong, false)] {
+                for word in words.split_whitespace() {
+                    let word = word.replace('_', &sign);
+                    assert_eq!(is_formula(&word), is_right, "{word}");
+                }
+            }
+        }
     }
-    for sign in "*/×÷·^&|".chars() {
-        for shape in ["5_3", "5__3", "5!_3", "5%_3", "5_!3"] {
-            assert!(is_one(shape, sign), "{shape} {sign}");
-        }
-        for shape in ["(_5)", "(5_)", "5+_3", "5=_3"] {
-            assert!(!is_one(shape, sign), "{shape} {sign}");
+}
+
+/// Numbers that follow from each other, so that each run of a test has the
+/// same.
+struct Any(u64);
+
+impl Any {
+    fn of<'a>(&mut self, all: &'a str) -> &'a str {
+        self.0 = self.0.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
+        let words: Vec<&str> = all.split(' ').collect();
+        words[(self.0 >> 33) as usize % words.len()]
+    }
+
+    /// A value with the signs that can be in front of it and behind it.
+    fn value(&mut self, depth: usize) -> String {
+        let before = self.of("    - + ~ ! √ ± −- ~!");
+        let number = self.of("5 12 0.8 .5 1,234 1'000 1_000 ½");
+        match self.of("5 5 5 $ # ( [ | ²") {
+            "5" => format!("{before}{number}{}", self.of("   ! !! % ² °")),
+            "$" => format!("{}{number}", self.of("$ $- -$ ~$ #")),
+            "#" => format!("{before}12{}", self.of("$ #")),
+            _ if depth == 0 => number.to_string(),
+            "(" => format!("{before}({}){}", self.formula(depth - 1), self.of("  ! ²")),
+            "[" => format!("[{}]", self.formula(depth - 1)),
+            "|" => format!("{before}|{}|{}", self.formula(depth - 1), self.of("  ! ²")),
+            _ => format!("{{{}}}", self.formula(depth - 1)),
         }
     }
-    for sign in "+-−±".chars() {
-        for shape in ["5_3", "_5", "5!_3", "5*_3", "5=_3", "5_~3"] {
-            assert!(is_one(shape, sign), "{shape} {sign}");
+
+    fn formula(&mut self, depth: usize) -> String {
+        const BETWEEN: &str = "+ - * / ^ % & | < > = == != <= >= && || ** // << >> , ; : ~ +/- \
+            += *= ^= × ÷ · ≤ ≥ ≠ ≈ → − ±";
+        let mut formula = self.value(depth);
+        for _ in 0..self.of("0 1 2 3 4").parse().unwrap() {
+            formula += self.of(BETWEEN);
+            formula += &self.value(depth);
         }
-        for shape in ["5_", "5_*3"] {
-            assert!(!is_one(shape, sign), "{shape} {sign}");
-        }
+        formula
     }
-    for sign in "<=>,;:?".chars() {
-        for shape in ["5_3", "5_", "_5", "5!_3", "5_!3"] {
-            assert!(is_one(shape, sign), "{shape} {sign}");
-        }
-        assert!(!is_one("5_*3", sign), "{sign}");
+}
+
+#[test]
+fn what_the_rules_of_arithmetic_make_is_a_formula() {
+    let mut any = Any(1);
+    for _ in 0..5_000 {
+        let formula = any.formula(2);
+        assert!(is_formula(&formula), "{formula}");
     }
 }
 
@@ -342,6 +456,11 @@ fn formulas_and_programs_are_no_words_of_signs() {
         "+|+|+",
         "1+~!2",
         "1+2*3^4<=5",
+        "1≤2+3*4^5",
+        "|12|+|34|*|56|",
+        "½+2²*3^4",
+        r"$1$&$-2^3$\\",
+        "0.45*#&",
         "<=>",
         "[]{}",
         "<%=",
