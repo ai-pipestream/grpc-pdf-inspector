@@ -1,8 +1,8 @@
 //! Glyph name to Unicode mapping
 //!
-//! This module provides mapping from Adobe Glyph List and related names
-//! to Unicode characters.
+//! This module maps the names of the Adobe Glyph List and related ones.
 
+use crate::tounicode::expert::expert_letter;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -4541,10 +4541,10 @@ pub fn build_glyph_to_unicode_map() -> HashMap<&'static str, char> {
 
 static GLYPH_TO_UNICODE: LazyLock<HashMap<&'static str, char>> = LazyLock::new(|| {
     let mut m = build_glyph_to_unicode_map();
-    // Local overrides for non-standard glyph names seen in PDFs.
+    m.values_mut().for_each(|ch| *ch = expert_letter(*ch).unwrap_or(*ch));
+    // Overrides for names seen in PDFs. Some Type1 fonts have their own for the tilde.
     m.insert("C21", '≥');
     m.insert("C25", '≈');
-    // Some Type1 fonts use custom glyph names for ASCII tilde.
     m.insert("C19", '~');
     m.insert("C24", '~');
     m

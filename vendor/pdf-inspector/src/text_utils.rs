@@ -4,6 +4,7 @@
 //! No PDF parsing happens here — these are shared across the extraction
 //! and markdown pipelines.
 
+use crate::tounicode::expert::standard_sign;
 use crate::types::TextItem;
 use unicode_normalization::UnicodeNormalization;
 
@@ -382,12 +383,11 @@ pub(crate) fn expand_ligatures(text: &str) -> String {
             // kept, as the other PDF text extractors keep them.
             '\u{00AD}' => {} // soft hyphen
             '\u{FEFF}' => {} // BOM / zero-width no-break space
-            // Normalize typographic spaces to ASCII space so downstream
-            // spacing logic (should_join_items) can detect word boundaries.
-            // Excludes NBSP (U+00A0) which is common in PDFs and handled
-            // correctly by existing coordinate-based spacing.
+            // Normalize typographic spaces to ASCII space so downstream spacing
+            // logic (should_join_items) can detect word boundaries. Excludes NBSP
+            // (U+00A0), which coordinate-based spacing handles.
             '\u{2000}'..='\u{200A}' => result.push(' '), // en/em/thin/hair spaces etc.
-            _ => result.push(ch),
+            _ => result.push(standard_sign(ch)),
         }
     }
 

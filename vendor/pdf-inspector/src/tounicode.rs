@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use crate::glyph_names::glyph_to_char;
 use crate::xobject_walk::XObjectWalk;
 
+pub(crate) mod expert;
+
 #[cfg(target_arch = "wasm32")]
 static BUILTIN_CMAPS: include_dir::Dir<'_> =
     include_dir::include_dir!("$CARGO_MANIFEST_DIR/external/bcmaps");
@@ -106,7 +108,7 @@ impl ToUnicodeCMap {
         let text = String::from_utf8_lossy(content);
         let mut cmap = ToUnicodeCMap::new();
         let mut src_hex_lengths: Vec<usize> = Vec::new();
-        let mut use_cmap_name: Option<String> = None;
+        let use_cmap_name = find_usecmap_name(&text);
 
         // Parse begincodespacerange ... endcodespacerange to determine byte width
         let mut codespace_byte_len: Option<u8> = None;
@@ -132,11 +134,6 @@ impl ToUnicodeCMap {
                     }
                 }
             }
-        }
-
-        // Parse "usecmap" if present
-        if let Some(name) = find_usecmap_name(&text) {
-            use_cmap_name = Some(name);
         }
 
         // Parse beginbfchar ... endbfchar sections
@@ -168,6 +165,7 @@ impl ToUnicodeCMap {
         if cmap.char_map.is_empty() && cmap.ranges.is_empty() {
             return None;
         }
+        cmap.read_expert_letters();
 
         // Determine byte width: use codespace if available, otherwise infer from entries
         cmap.code_byte_length = if let Some(cs_len) = codespace_byte_len {
