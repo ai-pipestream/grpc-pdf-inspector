@@ -522,6 +522,11 @@ draw their tables with `+---+`, programs and equations.
   garbled, even when they are of the kinds that lead from one text to the
   next. What is asked of a run by itself (signs that are most of it, lost
   characters, marks of a wrong encoding) is asked as before.
+- *Patch* `657e052`: one sign of such a word has to stand among other signs. In
+  a formula like `1*2+3^4` a number stands beside each. Brackets and the signs
+  of comparisons do not count, because programs put them together (`<=>`). Two
+  runs touch when the gap between them is one that the extraction writes no
+  space for.
 - *Measured* in what the service sends, with the patch below: pages called
   garbled went from 14 to 7 of 503 (ParseBench), from 59 to 29 of 4,999
   (DocLayNet's test pages), from 203 to 49 of 29,614 (its training pages),
@@ -548,10 +553,13 @@ that a producer writes from it says the same.
   The pieces of brackets and marks like `©` were read in any text before, and
   an icon at one of their codes became a bracket. The private characters of
   all three areas of Unicode count. Those of Adobe's that Unicode has nothing
-  for (`rupiah`, the accents of capitals) no longer stop the others. Letters
-  anywhere in a range are letters. Names that are codes, such as `uniF731`,
-  are read by the rule of a map. The pieces of brackets in `Symbol` have
-  their widths (`src/extractor/base14.rs`).
+  for (`rupiah`, the accents of capitals) no longer stop the others. Names
+  that are codes, such as `uniF731`, are read by the rule of a map.
+- *Patch* `fac309b`: an encoding keeps the character that the glyph list has
+  for each name, and the built-in widths go by it (`src/extractor/fonts.rs`).
+  `Symbol` has two trade marks of which one is wider, and both are `™`. A
+  letter anywhere in a range counts as an ordinary letter beside a private
+  character.
 - *Measured*: pages with private characters went from 16 to 0 of the 868 of
   papers, from 46 to 0 of DocLayNet's 4,993 test pages and from 254 to 13 of
   its 29,544 training pages; what is left there are icons, and one page whose
