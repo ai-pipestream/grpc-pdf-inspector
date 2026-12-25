@@ -26,8 +26,8 @@ page, boxes behind words, diagrams, charts, lists and forms.
 
 ## What a table says
 
-- **Rows, columns and cells.** Every cell has its text, its box, and how many
-  rows and columns it is over.
+- **Rows, columns and cells.** Every cell has its text, and the rows and columns
+  it is over.
 - **Boundaries.** A grid has the lines between and around its columns, and those
   between and around its rows. They are the lines that the page draws, and the
   middle of the space between the texts where it draws none.
@@ -40,9 +40,11 @@ page, boxes behind words, diagrams, charts, lists and forms.
 
 Most steps go over the texts and lines of a page a few times. Some look at one
 of them for each of another, and on a page made to be slow those looks multiply.
-They are counted (`looks.rs`), and a page that needs more than 30 million of them
-is given up on: first the tables without lines, then all. The busiest of some
-36,000 real pages needs 4.6 million. `Tables::is_crowded` says so then.
+They are counted (`looks.rs`): up to 30 million to find the tables that the page
+draws, and as many again for those without lines. A page that needs more for the
+second is left with the tables it draws, one that needs more for the first has
+none, and `Tables::is_crowded` says so. The busiest of some 36,000 real pages
+needs 4.6 million.
 
 ## Tests
 

@@ -370,10 +370,10 @@ pub(super) fn push_line(out: &mut String, line: &[Rc<Run>]) {
 }
 
 /// The signs that belong to the number behind them.
-const SIGNS_BEFORE: [&str; 9] = ["$", "€", "£", "¥", "US$", "C$", "(", "$(", "($"];
+pub(super) const SIGNS_BEFORE: [&str; 9] = ["$", "€", "£", "¥", "US$", "C$", "(", "$(", "($"];
 
 /// The signs that belong to the number before them.
-const SIGNS_BEHIND: [&str; 5] = ["%", ")", ")%", "%)", ") %"];
+pub(super) const SIGNS_BEHIND: [&str; 5] = ["%", ")", ")%", "%)", ") %"];
 
 /// The parts of two texts that are written behind each other. The last word
 /// of the one and the first word of the other may be one.
@@ -439,9 +439,13 @@ fn with_sign(number: &Run, sign: &Run, is_before: bool) -> Option<Run> {
     Some(both)
 }
 
+/// How often each letter of a page is looked at while its texts are read.
+const LOOKS_AT_LETTERS: usize = 50;
+
 /// The runs of a page made ready for the finder: rows written in one go are
 /// parted ([`parted`]), and a sign on its own is joined to the number it
-/// belongs to. Runs without a text are left out.
+/// belongs to. Runs without a text and those at no place are left out, and
+/// cost no looks. There are none when the page has too many letters.
 pub(super) fn prepared(runs: Vec<Run>, looks: &Looks) -> Vec<Rc<Run>> {
     let whole = |(text, mut run): (usize, Run)| {
         run.parts = vec![Part {
@@ -460,12 +464,16 @@ pub(super) fn prepared(runs: Vec<Run>, looks: &Looks) -> Vec<Rc<Run>> {
             && are_places([run.x, run.y, run.width, run.size])
             && run.turned.is_none_or(|turned| turned.area.is_place())
     };
-    let runs = runs
+    let runs: Vec<(usize, Run)> = runs
         .into_iter()
         .enumerate()
-        .map(whole)
-        .filter(is_seen)
+        .filter(|(_, run)| is_seen(run))
         .collect();
+    let letters: usize = runs.iter().map(|(_, run)| run.text.len()).sum();
+    if !looks.take(LOOKS_AT_LETTERS * letters) {
+        return Vec::new();
+    }
+    let runs = runs.into_iter().map(whole).collect();
     let runs: Vec<Rc<Run>> = made_upright(runs, looks)
         .into_iter()
         .flat_map(parted)

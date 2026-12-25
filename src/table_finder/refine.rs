@@ -11,7 +11,7 @@ use super::Page;
 use super::by_text::{Hints, table_in};
 use super::grid::{Cell, Grid, Span};
 use super::looks::Looks;
-use super::runs::{Run, by, lines_of, text_of};
+use super::runs::{Run, SIGNS_BEFORE, SIGNS_BEHIND, by, lines_of, text_of};
 use super::segments::{Segment, gutters_of, segments};
 use super::values::is_value;
 
@@ -289,8 +289,8 @@ fn with_gutters(grid: Grid, looks: &Looks) -> Grid {
     grid.with(xs, ys, cells)
 }
 
-const SIGNS_BEFORE: [&str; 8] = ["$", "€", "£", "US$", "C$", "($", "$(", "("];
-const SIGNS_BEHIND: [&str; 5] = ["%", ")", ")%", "%)", "*"];
+/// The mark behind a number that is statistically significant.
+const STAR: &str = "*";
 
 /// The table without columns of nothing but signs, which belong to the
 /// numbers beside them.
@@ -305,12 +305,13 @@ fn with_units_joined(mut grid: Grid, looks: &Looks) -> Grid {
             .iter()
             .enumerate()
             .find_map(|(column, own)| {
-                let are_all = |signs: &[&str]| {
-                    !own.is_empty() && own.iter().all(|cell| signs.contains(&cell.text().as_str()))
+                let are_all = |is_sign: &dyn Fn(&str) -> bool| {
+                    !own.is_empty() && own.iter().all(|cell| is_sign(&cell.text()))
                 };
-                if are_all(&SIGNS_BEFORE) && column + 1 < count {
+                let is_behind = |text: &str| SIGNS_BEHIND.contains(&text) || text == STAR;
+                if are_all(&|text| SIGNS_BEFORE.contains(&text)) && column + 1 < count {
                     Some((column, column + 1))
-                } else if are_all(&SIGNS_BEHIND) && column > 0 {
+                } else if are_all(&is_behind) && column > 0 {
                     Some((column, column - 1))
                 } else {
                     None
@@ -507,6 +508,11 @@ mod tests {
         assert_eq!(
             read(&with_units_joined(table, &looks)),
             ["Net|$ 11 %|$ 12", "Costs|$ 21 %|$ 22"]
+        );
+        let stars = grid(&["Net|11|*|12", "Costs|21|*|22"]);
+        assert_eq!(
+            read(&with_units_joined(stars, &looks)),
+            ["Net|11 *|12", "Costs|21 *|22"]
         );
         // At the end of the table nothing is behind a sign, and at its front
         // nothing before one.

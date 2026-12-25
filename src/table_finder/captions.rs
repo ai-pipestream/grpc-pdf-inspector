@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use super::looks::Looks;
-use super::runs::{Run, by, lines_of, median};
+use super::runs::{Run, lines_of, median};
 use super::segments::{Segment, segments};
 use super::{Area, Page, Rule};
 
@@ -215,25 +215,10 @@ fn lines_from(
     own
 }
 
-/// The level rules of a page from the top down, those that are drawn in
-/// pieces beside each other as one.
+/// The level rules of a page from the top down. Those with a little space
+/// between them, as from one column to the next, bound a table together.
 fn whole_rules(rules: &[Rule]) -> Vec<Rule> {
-    let mut rules = rules.to_vec();
-    rules.sort_by(|a, b| by(b.y, a.y));
-    let mut out: Vec<Rule> = Vec::new();
-    for level in rules.chunk_by_mut(|a, b| a.y - b.y < 1.0) {
-        level.sort_by(|a, b| by(a.left, b.left));
-        let first = out.len();
-        for rule in level.iter() {
-            match out[first..].last_mut() {
-                Some(last) if rule.left <= last.right + 4.0 => {
-                    last.right = last.right.max(rule.right)
-                }
-                _ => out.push(*rule),
-            }
-        }
-    }
-    out
+    Rule::whole(rules.to_vec(), 1.0, 4.0)
 }
 
 /// How far the ends of two rules may be from each other that bound one

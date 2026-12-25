@@ -12,13 +12,12 @@
 use std::cell::Cell;
 
 /// The most looks that the lines of a page may take, and that its texts may
-/// take after them. The busiest of the 37,700 pages this was measured on takes
-/// 4,641,248.
+/// take after them. The busiest of some 36,000 real pages takes 4,641,248.
 const MOST_LOOKS: usize = 30_000_000;
 
 /// The most places that all grids of a page may have together which are made
 /// while it is looked at. Each of them takes memory, however empty it is. The
-/// most on a page of those is 16,360.
+/// most on one of those pages is 16,360.
 const MOST_PLACES: usize = 200_000;
 
 /// How many looks it is worth to read a text: to find its line, to take its

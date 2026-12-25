@@ -3,7 +3,10 @@
 //! What stands in rows and columns and is no table, and pages that nothing
 //! can be said of.
 
-use super::super::made::{At::*, Made, SHEET, lattice, level, run, run_over, shade, upright};
+use super::super::looks::Looks;
+use super::super::made::{
+    At::*, Made, SHEET, lattice, level, run, run_over, shade, upright, written,
+};
 use super::super::{Line, Page, Run, tables};
 
 #[test]
@@ -187,6 +190,52 @@ fn what_is_at_no_place_a_page_has_is_left_out() {
         "Costs|21|22",
         "Taxes|31|32",
     ]]);
+}
+
+#[test]
+fn what_is_left_out_costs_no_looks() {
+    // So many looks do for the table, and for nothing more.
+    let (looks, many) = (100_000, 30_000);
+    let own = || {
+        Made::default()
+            .rows(
+                686.0,
+                20.0,
+                &[From(76.0), From(204.0)],
+                &["Item|2022", "Net|11"],
+            )
+            .lines(lattice(&[72.0, 200.0, 300.0], &[700.0, 680.0, 660.0]))
+    };
+    let text = |x: f64| Run {
+        places: Vec::new(),
+        ..run(x, 50.0, &"x".repeat(many))
+    };
+    let (line, shade) = (
+        |y: f64| level(y, 72.0, 90.0),
+        |x: f64| shade(x, 50.0, 9.0, 9.0),
+    );
+    let more = |at: f64| {
+        [
+            own().texts([text(at)]),
+            own().lines(vec![line(at); many]),
+            own().boxes(vec![shade(at); many]),
+        ]
+    };
+    let found = |made: Made| {
+        let looks = Looks::of(looks);
+        let page = Page::with_looks(looks, made.runs, made.lines, made.boxes, SHEET);
+        tables(&page, &[])
+    };
+    for made in more(f64::NAN).into_iter().chain([own()]) {
+        let found = found(made);
+        assert!(!found.is_crowded);
+        let found: Vec<Vec<String>> = found.grids.iter().map(written).collect();
+        assert_eq!(found, [["Item|2022", "=", "Net|11"]]);
+    }
+    for made in more(80.0) {
+        let found = found(made);
+        assert!(found.is_crowded && found.grids.is_empty());
+    }
 }
 
 #[test]

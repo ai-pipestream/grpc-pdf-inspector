@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use super::super::made::{Made, level, run, shade, upright};
+use super::super::made::{Made, level, run, shade, upright, written};
 use super::super::{Area, Grid, Region, Run, Turned};
 
 /// Numbers that follow from each other, so that all runs of a test see the
@@ -83,6 +83,7 @@ fn put(made: &mut Made, any: &mut Any) {
         any.of(&[1, 2, 100, 100]),
         any.of(&[1, 2, 100, 100]),
     ];
+    let in_pieces = any.is_one_in(3);
     let (right, bottom) = (
         left + wide * f64::from(columns),
         top - high * f64::from(rows),
@@ -126,7 +127,18 @@ fn put(made: &mut Made, any: &mut Any) {
             });
         }
         if row % every[0] == 0 {
-            made.lines.push(level(y, left, right));
+            // Whole, in pieces, or first in pieces and then whole.
+            if in_pieces {
+                for column in 0..columns {
+                    let (x, up) = (left + wide * f64::from(column), any.of(&[0.0, 0.0, 0.3]));
+                    if !any.is_one_in(4) {
+                        made.lines.push(level(y + up, x, x + wide));
+                    }
+                }
+            }
+            if !in_pieces || any.is_one_in(2) {
+                made.lines.push(level(y, left, right));
+            }
         }
     }
     for column in (0..=columns).filter(|column| column % every[1] == 0) {
@@ -185,15 +197,21 @@ fn holds_together(grid: &Grid) {
     );
 }
 
+/// The next page of any kind.
+fn next(any: &mut Any) -> Made {
+    let mut made = Made::default();
+    for _ in 0..any.of(&[1, 1, 2, 4]) {
+        put(&mut made, any);
+    }
+    made
+}
+
 #[test]
 fn what_is_found_on_a_page_holds_together() {
     let mut any = Any(77);
     let mut found = 0;
     for page in 0..3000 {
-        let mut made = Made::default();
-        for _ in 0..any.of(&[1, 1, 2, 4]) {
-            put(&mut made, &mut any);
-        }
+        let made = next(&mut any);
         let texts: Vec<usize> = made
             .runs
             .iter()
@@ -212,4 +230,23 @@ fn what_is_found_on_a_page_holds_together() {
         found += tables.grids.len();
     }
     assert!(found > 1000, "{found} tables");
+}
+
+#[test]
+fn it_does_not_matter_which_line_or_box_comes_first() {
+    let mut any = Any(78);
+    for page in 0..1000 {
+        let made = next(&mut any);
+        let mut other = made.clone();
+        other.lines.reverse();
+        other.boxes.reverse();
+        let [own, other] = [made, other].map(|made| {
+            let grids = made.found().grids;
+            grids
+                .iter()
+                .map(|grid| (grid.area, written(grid)))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(own, other, "page {page}");
+    }
 }

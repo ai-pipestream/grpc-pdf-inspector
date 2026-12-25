@@ -38,6 +38,7 @@ pub use turned::Turned;
 use captions::Captions;
 use looks::Looks;
 use page_columns::PageColumns;
+use runs::by;
 
 /// A box on the page, in points from its lower left corner.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -220,7 +221,29 @@ impl Rule {
                 left: shade.x,
                 right: shade.x + shade.width,
             });
-        lines.chain(boxes).collect()
+        // Many files draw a line in pieces, one for each column, and some of
+        // them the whole line over those.
+        Self::whole(lines.chain(boxes).collect(), 0.5, 0.5)
+    }
+
+    /// The rules from the top down, pieces of one as a whole: those less than
+    /// `height` below each other, with no more than `gap` between them.
+    fn whole(mut rules: Vec<Self>, height: f64, gap: f64) -> Vec<Self> {
+        rules.sort_by(|a, b| by(b.y, a.y));
+        let mut out: Vec<Self> = Vec::new();
+        for level in rules.chunk_by_mut(|a, b| a.y - b.y < height) {
+            level.sort_by(|a, b| by(a.left, b.left).then(by(b.y, a.y)));
+            let first = out.len();
+            for rule in level.iter() {
+                match out[first..].last_mut() {
+                    Some(last) if rule.left <= last.right + gap => {
+                        last.right = last.right.max(rule.right);
+                    }
+                    _ => out.push(*rule),
+                }
+            }
+        }
+        out
     }
 }
 
@@ -253,9 +276,7 @@ pub struct Page {
     looks: Rc<Looks>,
 }
 
-/// How often each letter of a page is looked at while its texts are read, and
-/// each line and box, at least.
-const LOOKS_AT_LETTERS: usize = 50;
+/// How often each line and box of a page is looked at, at least.
 const LOOKS_AT_LINES: usize = 5;
 
 impl Page {
@@ -264,18 +285,19 @@ impl Page {
     /// counts, and what is at no place that a page can have is left out.
     #[must_use]
     pub fn new(runs: Vec<Run>, lines: Vec<Line>, boxes: Vec<Shade>, area: Area) -> Self {
+        Self::with_looks(Looks::default(), runs, lines, boxes, area)
+    }
+
+    /// The same page, to be looked at so often.
+    fn with_looks(
+        looks: Looks,
+        runs: Vec<Run>,
+        lines: Vec<Line>,
+        boxes: Vec<Shade>,
+        area: Area,
+    ) -> Self {
         if !area.is_place() {
             return Self::default();
-        }
-        let looks = Rc::new(Looks::default());
-        let letters: usize = runs.iter().map(|run| run.text.len()).sum();
-        let drawn = lines.len() + boxes.len();
-        if !looks.take(LOOKS_AT_LETTERS * letters + LOOKS_AT_LINES * drawn) {
-            return Self {
-                area,
-                looks,
-                ..Self::default()
-            };
         }
         let lines: Vec<Line> = lines
             .into_iter()
@@ -287,9 +309,18 @@ impl Page {
             .filter(|shade| are_places([shade.x, shade.y, shade.width, shade.height]))
             .filter_map(|shade| shade.on(&area))
             .collect();
+        let looks = Rc::new(looks);
+        let runs = runs::prepared(runs, &looks);
+        if !looks.take(LOOKS_AT_LINES * (lines.len() + boxes.len())) {
+            return Self {
+                area,
+                looks,
+                ..Self::default()
+            };
+        }
         let rules = Rule::all_of(&lines, &boxes);
         Self {
-            runs: runs::prepared(runs, &looks),
+            runs,
             lines,
             boxes,
             rules,

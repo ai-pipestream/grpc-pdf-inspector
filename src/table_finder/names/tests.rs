@@ -66,6 +66,32 @@ fn the_nearest_rule_says_what_a_name_is_over() {
 }
 
 #[test]
+fn a_rule_in_pieces_is_the_whole_one_that_the_page_shows() {
+    // A piece for each column, one a little higher than the others, and the
+    // whole rule once more over them, whichever is drawn first.
+    let pieces = vec![
+        level(665.0, 178.0, 261.7),
+        level(665.2, 262.0, 321.7),
+        level(665.0, 322.0, 382.0),
+    ];
+    let mut both = pieces.clone();
+    both.push(level(665.0, 178.0, 382.0));
+    let in_turn = both.iter().rev().copied().collect();
+    for rules in [pieces, both, in_turn] {
+        let mut names = of_each("Item|2022|2023|2024|2025");
+        names.push(run(270.0, 668.0, "Sales"));
+        let read = ["Item|Sales|<|<|<", "^|2022|2023|2024|2025"];
+        check(&read, names, rules);
+    }
+    // Two rules with more than that between them are two.
+    let mut names = of_each("Item|2022|2023|2024|2025");
+    names.extend([run(200.0, 668.0, "Sales"), run(320.0, 668.0, "Costs")]);
+    let rules = vec![level(665.0, 178.0, 261.0), level(665.0, 263.0, 382.0)];
+    let read = ["Item|Sales|<|Costs|<", "^|2022|2023|2024|2025"];
+    check(&read, names, rules);
+}
+
+#[test]
 fn a_name_that_goes_over_some_columns_is_over_all_around_its_middle() {
     // The values of the first column are wide, so that the middle of the
     // name is not over the two columns that it goes over, but over three.
