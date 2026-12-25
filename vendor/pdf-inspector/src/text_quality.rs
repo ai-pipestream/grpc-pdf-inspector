@@ -26,8 +26,9 @@
 //! - **Symbol soup on the page's runs**: glyph codes passed through as low
 //!   ASCII, so a page of prose reads as `!"#$%&` ([`SymbolSoupStats`]).
 
-use crate::types::TextItem;
+use crate::types::{ItemType, TextItem};
 use crate::{add_ocr_reason, OCR_REASON_SUSPECTED_GARBLED_TEXT};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Detect broken font encodings in extracted markdown text.
@@ -389,12 +390,11 @@ pub const MIN_CHARS_FOR_SYMBOL_SOUP: usize = 200;
 /// both sides.
 const SYMBOL_SOUP_SHARE: f64 = 0.15;
 
-/// One in how many words has a sign between its letters where the signs of a
-/// page stand for letters.
+/// One in how many words is broken where the signs of a page stand for letters.
 ///
 /// The text behind a poor scan has `~` for what nobody could read, and its
 /// other letters still read as a language. At least 22% of the words of such
-/// pages are broken, and at most 2% on a sound page of as many signs.
+/// pages are broken, and at most 5% on a sound page of as many signs.
 const BROKEN_WORDS: usize = 10;
 
 /// Symbol-soup statistics: how much of a page is ASCII punctuation that
@@ -417,9 +417,9 @@ const BROKEN_WORDS: usize = 10;
 struct SymbolSoupStats {
     counted: usize,
     symbols: usize,
-    /// Words of two letters and more.
+    /// Words of two letters and more, and those of signs that are broken.
     words: usize,
-    /// Those with a sign between two of their letters ([`is_broken_word`]).
+    /// Those that no language has ([`is_broken_word`], [`is_word_of_signs`]).
     broken_words: usize,
 }
 
@@ -427,28 +427,22 @@ impl SymbolSoupStats {
     fn add_text(&mut self, text: &str) {
         let chars: Vec<char> = text.chars().collect();
         for word in chars.split(|ch| ch.is_whitespace()) {
-            let is_word = word.iter().filter(|ch| ch.is_alphabetic()).nth(1).is_some();
-            self.words += usize::from(is_word);
-            self.broken_words += usize::from(is_broken_word(word));
-        }
-        let mut i = 0usize;
-        while i < chars.len() {
-            let ch = chars[i];
-            let mut run_end = i + 1;
-            while run_end < chars.len() && chars[run_end] == ch {
-                run_end += 1;
-            }
-            if ch.is_whitespace() || run_end - i >= 3 {
-                i = run_end;
-                continue;
-            }
-            for at in i..run_end {
-                self.counted += 1;
-                if is_rare_symbol(&chars, at) {
-                    self.symbols += 1;
+            let (mut symbols, mut at) = (0, 0);
+            for run in word.chunk_by(|a, b| a == b) {
+                let end = at + run.len();
+                if run.len() < 3 {
+                    self.counted += run.len();
+                    symbols += (at..end).filter(|&at| is_rare_symbol(word, at)).count();
                 }
+                at = end;
             }
-            i = run_end;
+            self.symbols += symbols;
+            // No word breaks without a symbol.
+            let is_of_signs = symbols > 0 && is_word_of_signs(word);
+            let is_broken = is_of_signs || symbols > 0 && is_broken_word(word);
+            let is_word = word.iter().filter(|ch| ch.is_alphabetic()).nth(1).is_some();
+            self.words += usize::from(is_word || is_of_signs);
+            self.broken_words += usize::from(is_broken);
         }
     }
 
@@ -479,6 +473,17 @@ fn is_broken_word(word: &[char]) -> bool {
     };
     word.windows(3)
         .any(|at| at[0].is_alphabetic() && is_sign(at[1]) && at[2].is_alphabetic())
+}
+
+/// Whether a word is nothing but signs and digits, with three kinds of rare
+/// sign or more, as in `!"!9"5&%`. The programs and tables of a sound page have
+/// few of those, such as `<=>`.
+fn is_word_of_signs(word: &[char]) -> bool {
+    if word.iter().any(|ch| ch.is_alphabetic()) {
+        return false;
+    }
+    let rare = (0..word.len()).filter(|&at| is_rare_symbol(word, at));
+    rare.map(|at| word[at]).collect::<BTreeSet<_>>().len() > 2
 }
 
 /// Whether the character at `at` is a symbol prose rarely uses, leaving out
@@ -512,20 +517,43 @@ enum TextSpanIssueKind {
     Strong,
 }
 
+/// Whether `next` goes on where `last` ended, so that one word may stand in
+/// both.
+fn goes_on(last: &TextItem, next: &TextItem) -> bool {
+    let near = last.font_size.max(next.font_size) * 0.5;
+    last.page == next.page
+        && (next.y - last.y).abs() <= near
+        && next.x >= last.x
+        && next.x - (last.x + last.width) <= near
+}
+
+/// The texts of runs, those that touch as one, and the page of each.
+fn joined_texts<'a>(
+    runs: impl Iterator<Item = &'a TextItem>,
+) -> impl Iterator<Item = (u32, Cow<'a, str>)> {
+    let mut runs = runs.peekable();
+    std::iter::from_fn(move || {
+        let mut last = runs.next()?;
+        let mut text = Cow::Borrowed(last.text.as_str());
+        while let Some(next) = runs.next_if(|next| goes_on(last, next)) {
+            text.to_mut().push_str(&next.text);
+            last = next;
+        }
+        Some((last.page, text))
+    })
+}
+
 pub fn analyze_text_quality(items: &[TextItem]) -> TextQualityReport {
     let mut reasons_by_page = BTreeMap::new();
     let mut evidence_by_page = BTreeMap::<u32, PageTextQualityEvidence>::new();
 
-    for item in items {
-        if !matches!(item.item_type, crate::types::ItemType::Text) {
-            continue;
-        }
-
+    let runs = items
+        .iter()
+        .filter(|item| matches!(item.item_type, ItemType::Text));
+    for item in runs.clone() {
         let evidence = evidence_by_page.entry(item.page).or_default();
         evidence.chars += item.text.chars().filter(|ch| !ch.is_whitespace()).count();
         evidence.signs.add_text(&item.text);
-        evidence.letters.add_text(&item.text);
-        evidence.symbol_soup.add_text(&item.text);
 
         let issue = text_span_decoding_issue_kind(&item.text);
         if issue == Some(TextSpanIssueKind::Strong) {
@@ -546,6 +574,12 @@ pub fn analyze_text_quality(items: &[TextItem]) -> TextQualityReport {
             evidence.longest_replacement_run = evidence.longest_replacement_run.max(stats.1);
         }
     }
+    // The words of a page do not depend on how it is cut.
+    for (page, text) in joined_texts(runs) {
+        let evidence = evidence_by_page.entry(page).or_default();
+        evidence.letters.add_text(&text);
+        evidence.symbol_soup.add_text(&text);
+    }
 
     let mut letter_frequency = BTreeMap::new();
     for (page, evidence) in evidence_by_page {
@@ -555,6 +589,7 @@ pub fn analyze_text_quality(items: &[TextItem]) -> TextQualityReport {
         }
         if page_replacement_evidence_needs_ocr(&evidence)
             || evidence.signs.are_most()
+            || evidence.signs.are_all()
             || evidence.garbage_chars * GARBAGE_PART > evidence.chars
             || evidence.letters.look_garbled()
             || evidence.symbol_soup.looks_garbled(&evidence.letters.all)
@@ -594,9 +629,8 @@ fn text_span_decoding_issue_kind(text: &str) -> Option<TextSpanIssueKind> {
     }
 
     // Plain ASCII, as most runs are, has none of what the others look for.
-    let has_strange_letters = || {
-        has_private_use_text_run(text) || is_mojibake(text) || has_cid_control_token(text)
-    };
+    let has_strange_letters =
+        || has_private_use_text_run(text) || is_mojibake(text) || has_cid_control_token(text);
     if has_dollar_as_space_pattern(text) || !text.is_ascii() && has_strange_letters() {
         return Some(TextSpanIssueKind::Strong);
     }
@@ -733,6 +767,7 @@ const LEAST_SIGNS: usize = 50;
 struct SignStats {
     alphanum: usize,
     other: usize,
+    of_leaders: usize,
     last: Option<char>,
     /// How many of the last character stand side by side.
     in_a_row: usize,
@@ -760,7 +795,9 @@ impl SignStats {
                     // It is a leader from here on, and two of it were counted.
                     if self.in_a_row == 3 {
                         self.other -= 2;
+                        self.of_leaders += 2;
                     }
+                    self.of_leaders += 1;
                 }
                 ch if ch.is_alphanumeric() => self.alphanum += 1,
                 _ => self.other += 1,
@@ -774,6 +811,12 @@ impl SignStats {
 
     fn are_most(&self) -> bool {
         self.total() >= LEAST_SIGNS && self.alphanum * 2 < self.total()
+    }
+
+    /// Whether there is nothing to read, only signs. Leaders that lead from
+    /// nothing to nothing are signs like the others.
+    fn are_all(&self) -> bool {
+        self.alphanum == 0 && self.other + self.of_leaders >= LEAST_SIGNS
     }
 }
 

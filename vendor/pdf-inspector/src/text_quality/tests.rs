@@ -7,12 +7,12 @@ use super::{
 };
 use crate::types::{ItemType, TextItem};
 
-/// The runs of one page.
+/// The runs of one page, each on a line of its own.
 fn page(texts: &[&str]) -> Vec<TextItem> {
-    let run = |text: &&str| TextItem {
+    let run = |(at, text): (usize, &&str)| TextItem {
         text: (*text).to_string(),
         x: 72.0,
-        y: 700.0,
+        y: 700.0 - 12.0 * at as f32,
         width: 5.0 * text.len() as f32,
         height: 10.0,
         font: "Helvetica".to_string(),
@@ -27,7 +27,28 @@ fn page(texts: &[&str]) -> Vec<TextItem> {
         mcid: None,
         hull: None,
     };
-    texts.iter().map(run).collect()
+    texts.iter().enumerate().map(run).collect()
+}
+
+/// The runs of one line, each so far behind the end of the last.
+fn line(texts: &[String], gap: f32) -> Vec<TextItem> {
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let mut runs = page(&texts);
+    let mut x = 72.0;
+    for run in &mut runs {
+        (run.x, run.y) = (x, 700.0);
+        x += run.width + gap;
+    }
+    runs
+}
+
+/// A text in pieces of one length.
+fn pieces(text: &str, length: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    chars
+        .chunks(length)
+        .map(|piece| piece.iter().collect())
+        .collect()
 }
 
 fn needs_ocr(texts: &[&str]) -> bool {
@@ -50,6 +71,24 @@ fn garbled(text: &str) -> String {
         _ => ch,
     };
     text.chars().map(letter).collect()
+}
+
+/// What a field holds and what stands for a picture is no text of the page.
+#[test]
+fn only_the_text_of_a_page_is_judged() {
+    let line = "✑✺❃✦✢✵ ✞✺✍✼✜✷✠ ✓❅✛✣✜✼";
+    for (kind, is_judged) in [
+        (ItemType::Text, true),
+        (ItemType::Image, false),
+        (ItemType::FormField, false),
+    ] {
+        let mut runs = page(&[line; 3]);
+        for run in &mut runs {
+            run.item_type = kind.clone();
+        }
+        let judged = analyze_text_quality(&runs).has_encoding_issues;
+        assert_eq!(judged, is_judged, "{kind:?}");
+    }
 }
 
 #[test]
@@ -148,6 +187,93 @@ fn codes_are_no_garbled_words() {
     assert!(report.letter_frequency[&1].looks_garbled);
     assert!(needs_ocr(&[&garbled(PROSE), &codes]));
     assert!(detect_encoding_issues(&garbled(PROSE)));
+}
+
+#[test]
+fn a_page_says_the_same_however_it_is_cut() {
+    let shifted = garbled(PROSE);
+    let soup = format!("{PROSE} {}", "!\"!9\"5&% ".repeat(50));
+    for length in [1, 2, 3, 4, 10, 1000] {
+        for (text, bad) in [(&shifted, true), (&soup, true), (&PROSE.to_string(), false)] {
+            let report = analyze_text_quality(&line(&pieces(text, length), 0.0));
+            assert_eq!(report.has_encoding_issues, bad, "{length}: {text}");
+        }
+    }
+}
+
+/// The columns of a table do not make words of their letters.
+#[test]
+fn runs_that_do_not_touch_are_no_word() {
+    let letters = garbled(PROSE).replace(|ch: char| !ch.is_ascii_alphabetic(), "");
+    let letters = pieces(&letters, 1);
+    let garbled = |runs: &[TextItem]| analyze_text_quality(runs).has_encoding_issues;
+    // The letters are 10 points high, so 5 points part two words.
+    assert!(garbled(&line(&letters, 5.0)));
+    assert!(!garbled(&line(&letters, 5.1)));
+    let moved = |change: &dyn Fn(usize, &mut TextItem)| {
+        let mut runs = line(&letters, 0.0);
+        runs.iter_mut()
+            .enumerate()
+            .for_each(|(at, run)| change(at, run));
+        runs
+    };
+    let every_other = |at: usize| (at % 2) as f32;
+    assert!(garbled(&moved(&|at, run| run.y += 5.0 * every_other(at))));
+    assert!(!garbled(&moved(&|at, run| run.y += 5.1 * every_other(at))));
+    // Two runs in one place are one, and a line can be drawn from its end.
+    assert!(garbled(&moved(&|_, run| run.x = 72.0)));
+    assert!(!garbled(&moved(&|at, run| run.x = 5000.0 - at as f32)));
+    // The bigger letters of two runs say what is near.
+    let mut runs = line(&letters, 9.0);
+    assert!(!garbled(&runs));
+    runs.iter_mut()
+        .step_by(2)
+        .for_each(|run| run.font_size = 18.0);
+    assert!(garbled(&runs));
+}
+
+#[test]
+fn a_page_does_not_go_on_with_the_last_one() {
+    let mut runs = line(&[garbled(PROSE), PROSE.to_string()], 0.0);
+    runs[1].page = 2;
+    assert_eq!(analyze_text_quality(&runs).pages_needing_ocr, [1]);
+}
+
+#[test]
+fn signs_that_stand_for_words_are_soup_beside_any_text() {
+    let runs = |word: &'static str| [&[PROSE, PROSE], [word; 50].as_slice()].concat();
+    assert!(needs_ocr(&runs("!\"!9\"5&%")));
+    assert!(needs_ocr(&runs("%&%%&!")));
+    // Two kinds of sign draw a table, and a program has them among its letters.
+    for sound in ["!!9!5&&7&", "<!&\"x\">", "=> => =>"] {
+        assert!(!needs_ocr(&runs(sound)), "{sound}");
+        let page = runs(sound).join(" ");
+        assert!(soup_share(&page) >= SYMBOL_SOUP_SHARE, "{sound}");
+    }
+    // One word in ten is enough.
+    let words = PROSE.split_whitespace().filter(|word| word.len() > 1);
+    let least = words.count().div_ceil(9);
+    let with =
+        |of_signs: usize| format!("{PROSE}{}{}", " ^ ~".repeat(40), " !\"%".repeat(of_signs));
+    assert!(needs_ocr(&[&with(least)]));
+    assert!(!needs_ocr(&[&with(least - 1)]));
+    assert!(soup_share(&with(least - 1)) >= SYMBOL_SOUP_SHARE);
+}
+
+/// A dotted line leads from a word to a number, or to where one is to write.
+#[test]
+fn leaders_that_lead_from_nothing_are_signs() {
+    for sign in ["=", ": ", "~", ".", "_"] {
+        let signs = sign.repeat(200);
+        assert!(needs_ocr(&[&signs]), "{sign}");
+        assert!(needs_ocr(&[sign; 200]), "{sign}");
+        assert!(!needs_ocr(&[&signs, "Notes"]), "{sign}");
+        assert!(!is_garbage_text(&signs), "{sign}");
+    }
+    assert!(needs_ocr(&[&"=".repeat(50)]));
+    assert!(!needs_ocr(&[&"=".repeat(49)]));
+    assert!(needs_ocr(&[&"=".repeat(48), "()"]));
+    assert!(!needs_ocr(&[&"=".repeat(47), "()"]));
 }
 
 #[test]
