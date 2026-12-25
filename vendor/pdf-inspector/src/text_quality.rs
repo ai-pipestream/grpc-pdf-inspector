@@ -476,14 +476,23 @@ fn is_broken_word(word: &[char]) -> bool {
 }
 
 /// Whether a word is nothing but signs and digits, with three kinds of rare
-/// sign or more, as in `!"!9"5&%`. The programs and tables of a sound page have
-/// few of those, such as `<=>`.
+/// sign or more, one of which has other signs around it, as in `!"!9"5&%`. In
+/// arithmetic such as `1*2+3^4` a number stands beside each. Brackets and the
+/// signs of comparisons are for programs, too (`<%=`), and say nothing.
 fn is_word_of_signs(word: &[char]) -> bool {
     if word.iter().any(|ch| ch.is_alphabetic()) {
         return false;
     }
-    let rare = (0..word.len()).filter(|&at| is_rare_symbol(word, at));
-    rare.map(|at| word[at]).collect::<BTreeSet<_>>().len() > 2
+    // A sign may be written twice, as in `2**3` and `4&&5`.
+    let mut word = word.to_vec();
+    word.dedup();
+    let is_sign = |at: usize| !"<=>[]{}".contains(word[at]) && is_rare_symbol(&word, at);
+    let is_among_signs = |&at: &usize| {
+        (at == 0 || is_sign(at - 1)) && (at + 1 == word.len() || is_sign(at + 1))
+    };
+    let signs: Vec<usize> = (0..word.len()).filter(|&at| is_sign(at)).collect();
+    let kinds: BTreeSet<char> = signs.iter().map(|&at| word[at]).collect();
+    kinds.len() > 2 && signs.iter().any(is_among_signs)
 }
 
 /// Whether the character at `at` is a symbol prose rarely uses, leaving out
@@ -518,13 +527,15 @@ enum TextSpanIssueKind {
 }
 
 /// Whether `next` goes on where `last` ended, so that one word may stand in
-/// both.
+/// both. Runs of one style are one run by now, with a space for each gap that
+/// is wider than this, so a gap parts two words of two styles as well.
 fn goes_on(last: &TextItem, next: &TextItem) -> bool {
-    let near = last.font_size.max(next.font_size) * 0.5;
+    const WIDEST_GAP: f32 = 0.13;
+    let size = last.font_size.max(next.font_size);
     last.page == next.page
-        && (next.y - last.y).abs() <= near
+        && (next.y - last.y).abs() <= size * 0.5
         && next.x >= last.x
-        && next.x - (last.x + last.width) <= near
+        && next.x - (last.x + last.width) <= size * WIDEST_GAP
 }
 
 /// The texts of runs, those that touch as one, and the page of each.

@@ -207,9 +207,9 @@ fn runs_that_do_not_touch_are_no_word() {
     let letters = garbled(PROSE).replace(|ch: char| !ch.is_ascii_alphabetic(), "");
     let letters = pieces(&letters, 1);
     let garbled = |runs: &[TextItem]| analyze_text_quality(runs).has_encoding_issues;
-    // The letters are 10 points high, so 5 points part two words.
-    assert!(garbled(&line(&letters, 5.0)));
-    assert!(!garbled(&line(&letters, 5.1)));
+    // The letters are 10 points high, so 2 points part two words.
+    assert!(garbled(&line(&letters, 1.2)));
+    assert!(!garbled(&line(&letters, 1.4)));
     let moved = |change: &dyn Fn(usize, &mut TextItem)| {
         let mut runs = line(&letters, 0.0);
         runs.iter_mut()
@@ -224,12 +224,29 @@ fn runs_that_do_not_touch_are_no_word() {
     assert!(garbled(&moved(&|_, run| run.x = 72.0)));
     assert!(!garbled(&moved(&|at, run| run.x = 5000.0 - at as f32)));
     // The bigger letters of two runs say what is near.
-    let mut runs = line(&letters, 9.0);
+    let mut runs = line(&letters, 2.2);
     assert!(!garbled(&runs));
     runs.iter_mut()
         .step_by(2)
         .for_each(|run| run.font_size = 18.0);
     assert!(garbled(&runs));
+}
+
+/// Codes of two letters are no words, whether spaces part them or gaps do.
+#[test]
+fn a_gap_parts_words_like_a_space() {
+    let letters = garbled(PROSE).replace(|ch: char| !ch.is_ascii_alphabetic(), "");
+    let codes = pieces(&letters, 2);
+    assert!(!needs_ocr(&[&codes.join(" ")]));
+    let garbled = |gap: f32| {
+        let mut runs = line(&codes, gap);
+        runs.iter_mut()
+            .step_by(2)
+            .for_each(|run| run.is_bold = true);
+        analyze_text_quality(&runs).has_encoding_issues
+    };
+    assert!(!garbled(2.0));
+    assert!(garbled(0.0), "they touch, so nobody sees two codes");
 }
 
 #[test]
@@ -244,6 +261,7 @@ fn signs_that_stand_for_words_are_soup_beside_any_text() {
     let runs = |word: &'static str| [&[PROSE, PROSE], [word; 50].as_slice()].concat();
     assert!(needs_ocr(&runs("!\"!9\"5&%")));
     assert!(needs_ocr(&runs("%&%%&!")));
+    assert!(needs_ocr(&runs("!\"5&")));
     // Two kinds of sign draw a table, and a program has them among its letters.
     for sound in ["!!9!5&&7&", "<!&\"x\">", "=> => =>"] {
         assert!(!needs_ocr(&runs(sound)), "{sound}");
@@ -258,6 +276,28 @@ fn signs_that_stand_for_words_are_soup_beside_any_text() {
     assert!(needs_ocr(&[&with(least)]));
     assert!(!needs_ocr(&[&with(least - 1)]));
     assert!(soup_share(&with(least - 1)) >= SYMBOL_SOUP_SHARE);
+}
+
+/// A number or a bracket stands beside each sign of a formula.
+#[test]
+fn formulas_and_programs_are_no_words_of_signs() {
+    for sound in [
+        "1*2+3^4",
+        "[1+2]*3^2=27",
+        "=-1*2+3^2",
+        "5!*3+2%4=2",
+        "2**3+4&&5||6",
+        "**1*2+3^4**",
+        "+|+|+",
+        "1+2*3^4<=5",
+        "<=>",
+        "[]{}",
+        "<%=",
+    ] {
+        let page = [&[PROSE, PROSE], [sound; 80].as_slice()].concat();
+        assert!(!needs_ocr(&page), "{sound}");
+        assert!(soup_share(&page.join(" ")) >= SYMBOL_SOUP_SHARE, "{sound}");
+    }
 }
 
 /// A dotted line leads from a word to a number, or to where one is to write.
