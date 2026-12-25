@@ -316,6 +316,8 @@ fn a_formula_has_its_signs_where_they_mean_something() {
         "5!|3",
         "5!%3",
         "√1'000_000*2+1",
+        "√1'000_000",
+        "2*∞+#",
         "٥*٣+٢^٢",
         "1.5*10^3+/-0.2*10^3",
         "1.5*10^3+/−0.2*10^3",
@@ -328,6 +330,11 @@ fn a_formula_has_its_signs_where_they_mean_something() {
         "3*?+_*2^2",
         "5*?",
         "5*_",
+        "_*5",
+        "{}*5",
+        "…*5",
+        "+_5*3^2",
+        "5=!$3+1",
         "5+...*3^2=",
         "1*2+3^",
         // Set in Markdown and TeX.
@@ -339,10 +346,13 @@ fn a_formula_has_its_signs_where_they_mean_something() {
         r"\[1*2+3^4\]",
         r"&=1\*2+3\^4\\",
         r"$1$&$-2^3$\\",
+        r"$5\%$",
+        r"5\*\*3+2\^4",
         "$≤5*3+2^4$",
         "“1*2+3^4”",
         "„1*2+3^4“",
         "«1*2+3^4»",
+        "*1*2+3^4",
         "×1*2+3^4",
         "÷1*2+3^4",
         "·1*2+3^4",
@@ -360,6 +370,15 @@ fn a_formula_has_its_signs_where_they_mean_something() {
         "(5.2)*#&",
         "<=-$5*#&",
         "$-5*#&",
+        "$(5.2)*#&",
+        "1*2+3@#&",
+        "5,*#&",
+        "65+*#&",
+        "5-*#&",
+        "|5*#|",
+        "'5!*#'",
+        "**5!*#**",
+        "*0.45*#&*",
     ] {
         assert!(is_formula(word), "{word}");
     }
@@ -394,8 +413,13 @@ fn a_formula_has_its_signs_where_they_mean_something() {
         "&1!!#",
         "~!(12$)",
         "+5-*#&",
-        "|5|*#&",
+        "+$-5*#&",
+        "1*2+3@#&*",
         "5!,3#",
+        // No number is there, and one dot is no blank to fill in.
+        "*.&.!",
+        "*.&.5!",
+        "_*_+_^_",
         // Signs beyond ASCII have their places as well, or none.
         "+$☃#1*2^3",
         "+$💥#1*2^3",
@@ -453,6 +477,71 @@ fn a_formula_has_its_signs_where_they_mean_something() {
     }
 }
 
+#[test]
+fn a_number_is_a_value_with_all_that_can_be_beside_it() {
+    let fronts = " < >= ≈ =- + ± − $ -$ $- <=-$ # € ₹ ▲ √ ≤-$ ≥$ ~$ ≈€ ≠-₹ −$ –€ ±$ $– €−";
+    let numbers = "5 12 0.45 .5 5. 1,234.5 1'000 1’000 1_000 12:30 ½ 3² ∞ ٥";
+    for front in fronts.split(' ') {
+        for number in numbers.split(' ') {
+            for behind in ["", "!", "!!", "%", "%!", "$", "€", "°", "″", "℃", "?"] {
+                for marks in ["", "*#", "#&*"] {
+                    let word = format!("{front}{number}{behind}{marks}");
+                    assert!(is_formula(&word), "{word}");
+                }
+            }
+        }
+    }
+    let brackets = "() [] {} || ‖‖ '' ’’ ‘’ ‚‘ `` “” „“ «» __";
+    for (open, close) in brackets
+        .split(' ')
+        .map(|pair| pair.split_at(pair.len() / 2))
+    {
+        for front in ["", "-", "$", "<$"] {
+            for behind in ["", "!", "%"] {
+                for word in [
+                    format!("{open}{front}5.2{behind}{close}*#&"),
+                    format!("{front}{open}5.2{close}{behind}*#&"),
+                    format!("{open}{front}5.2{behind}*#&{close}."),
+                    format!("{open}{front}5.2{behind}*#&"),
+                    format!("{front}5.2{behind}{close}*#&"),
+                ] {
+                    assert!(is_formula(&word), "{word}");
+                }
+            }
+        }
+    }
+    for stop in [',', '.', ';', ':', '…'] {
+        for word in [
+            format!("5.2{stop}*#&"),
+            format!("{{5.2{stop}}}*#&"),
+            format!("{{5.2*#&{stop}}}"),
+            format!("{{5.2*#&}}{stop}"),
+        ] {
+            assert!(is_formula(&word), "{word}");
+        }
+    }
+    // A sign is behind it only where none is in front.
+    for sign in ['+', '-', '−', '–', '±'] {
+        assert!(is_formula(&format!("$5{sign}*#&")), "{sign}");
+        assert!(!is_formula(&format!("-$5{sign}*#&")), "{sign}");
+    }
+    // One separator is between two digits, and none is in front of them.
+    for front in ["+", "$", "<$"] {
+        for number in ["", ",0", ",,0", "1,,0", "1..0", "1.,0", "1,'0", "1__0"] {
+            for behind in ["", "!", "%"] {
+                let word = format!("{front}{number}{behind}*#&");
+                assert!(!is_formula(&word), "{word}");
+            }
+        }
+    }
+    // What stands for no sign that is known is no unit.
+    for unknown in ['\u{FFFD}', '\u{F06D}', '\\', '"', ')'] {
+        for word in [format!("+{unknown}5*#&"), format!("5{unknown}3*#&")] {
+            assert!(!is_formula(&word), "{word}");
+        }
+    }
+}
+
 /// Numbers that follow from each other, so that each run of a test has the
 /// same.
 struct Any(u64);
@@ -496,13 +585,15 @@ impl Any {
 fn what_the_rules_of_arithmetic_make_is_a_formula() {
     let mut any = Any(1);
     for _ in 0..5_000 {
-        let formula = format!("{}={}", any.formula(2), any.value(2));
+        let operator = any.of("= = = + - * / ^ & | < > == != <= && ** × ÷ · ≤ ≈ → − ±");
+        let formula = format!("{}{operator}{}", any.formula(2), any.value(2));
         assert!(is_formula(&formula), "{formula}");
     }
 }
 
 /// The codes of a font without a map come in no order. Of the words of four
-/// signs and digits with three kinds of signs few are formulas by chance.
+/// signs and digits with three kinds of signs few are formulas by chance, and
+/// most of those are a digit with marks.
 #[test]
 fn few_words_of_any_signs_are_formulas() {
     let signs: Vec<char> = "!#$%&'*+,.0123456789".chars().collect();
@@ -523,7 +614,7 @@ fn few_words_of_any_signs_are_formulas() {
         }
     }
     assert!(all > 10_000);
-    assert!(formulas * 100 < all * 8, "{formulas} of {all}");
+    assert!(formulas * 100 < all * 11, "{formulas} of {all}");
 }
 
 #[test]
@@ -543,6 +634,11 @@ fn formulas_and_programs_are_no_words_of_signs() {
         "½+2²*3^4",
         r"$1$&$-2^3$\\",
         "0.45*#&",
+        "5!*#",
+        "|5|*#",
+        "{5}*#&",
+        "1_000*#&",
+        "2*∞+#",
         "<=>",
         "[]{}",
         "<%=",
@@ -564,6 +660,8 @@ fn signs_around_one_number_and_signs_in_no_order_are_soup() {
         "+$#1*2^3",
         "+$☃#1*2^3",
         "+$½#1*2^3",
+        "+,,0$#",
+        "*.&.!",
     ] {
         let page = [&[PROSE, PROSE], [soup; 80].as_slice()].concat();
         assert!(needs_ocr(&page), "{soup}");
