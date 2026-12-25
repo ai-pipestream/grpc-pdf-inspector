@@ -37,8 +37,12 @@ page, boxes behind words, diagrams, charts, lists and forms.
   under it goes over or, without a line, those around its middle. Many files
   draw that line in pieces. Those that touch are one line, and under one name
   alone all of it is that name's. Where several names stand over it, each has
-  the piece that is the edge of its own cell. A label can be beside a group of
-  rows (`labels.rs`).
+  the piece that is the edge of its own cell. A line that begins with the first
+  column is over that one too when the name is in its middle. A name further
+  right leaves the first column to a name of its own. A text alone above a line
+  under all of the table is its title in the middle of the table, at its right
+  end or over the first column. Anywhere else it is a name over all values. A
+  label can be beside a group of rows (`labels.rs`).
 
 ## How long a page may take
 

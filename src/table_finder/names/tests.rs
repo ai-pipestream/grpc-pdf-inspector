@@ -223,6 +223,97 @@ fn a_name_may_be_over_the_first_column_and_others() {
 }
 
 #[test]
+fn a_rule_over_all_values_is_of_a_name_however_narrow_the_labels_are() {
+    // It goes over more than nine tenths of the table, but not over all of it.
+    let columns = [From(72.0), To(100.0), To(200.0), To(300.0), To(380.0)];
+    let edge = |left, right| level(665.0, left, right);
+    let whole = vec![edge(78.0, 382.0)];
+    let strokes = vec![edge(78.0, 170.0), edge(170.4, 382.0)];
+    let item = || run(52.0, 668.0, "Item");
+    let lines = ["a|11|12|13|14", "b|21|22|23|24", "c|31|32|33|34"];
+    for rules in [whole, strokes] {
+        // Also a name in the middle of the table is no title there.
+        for (names, first) in [
+            (vec![item(), run(262.0, 668.0, "Sales")], "Item|Sales|<|<|<"),
+            (vec![run_over(230.0, 668.0, "Sales")], "|Sales|<|<|<"),
+        ] {
+            let mut runs = rows(640.0, 14.0, &columns, &lines);
+            runs.extend(rows(654.0, 14.0, &columns, &["|2022|2023|2024|2025"]));
+            runs.extend(names);
+            let table = found_in(runs, rules.clone(), false).expect("a table").1;
+            assert_eq!(table[0], first);
+            assert!(table[1].ends_with("|2022|2023|2024|2025"));
+        }
+    }
+}
+
+#[test]
+fn a_name_right_of_the_first_column_leaves_that_one_out_of_its_rule() {
+    let edge = |left, right| level(665.0, left, right);
+    let whole = || vec![edge(60.0, 382.0)];
+    let strokes = || vec![edge(60.0, 262.0), edge(262.0, 382.0)];
+    let columns = [
+        From(72.0),
+        To(200.0),
+        To(260.0),
+        To(320.0),
+        To(380.0),
+        To(440.0),
+        To(500.0),
+    ];
+    let page = |left: f64, rules: Vec<Line>| {
+        let lines = ["Net|11|12|13|14|15|16", "Costs|21|22|23|24|25|26"];
+        let mut runs = rows(640.0, 14.0, &columns, &lines);
+        let names = "Item|2022|2023|2024|2025|2026|2027";
+        runs.extend(rows(654.0, 14.0, &columns, &[names]));
+        runs.push(run(left, 668.0, "Sales"));
+        found_in(runs, rules, false).expect("a table").1
+    };
+    for rules in [whole(), strokes()] {
+        for left in [180.0, 194.0, 240.0] {
+            let table = page(left, rules.clone());
+            assert_eq!(table[0], "Item|Sales|<|<|<|2026|2027");
+            assert_eq!(table[1], "^|2022|2023|2024|2025|^|^");
+        }
+    }
+    // Over the second stroke alone it has that one for its edge.
+    let table = page(300.0, strokes());
+    assert_eq!(table[0], "Item|2022|2023|Sales|<|2026|2027");
+    // In the middle of its line, and at its left end, it is over all that the
+    // line goes over.
+    for left in [72.0, 208.0] {
+        let table = page(left, whole());
+        assert_eq!(table[0], "Sales|<|<|<|<|2026|2027");
+        assert_eq!(table[1], "Item|2022|2023|2024|2025|^|^");
+    }
+}
+
+#[test]
+fn a_name_in_the_middle_of_its_rule_is_over_the_first_column_as_well() {
+    // The numbers stand at the left ends of their columns, so that the middle
+    // of the rule is not the middle of what stands below it.
+    let columns = [From(72.0), From(200.0), From(340.0), From(460.0)];
+    let mut runs = rows(
+        640.0,
+        14.0,
+        &columns,
+        &[
+            "Net|Rate|Net|Rate",
+            "11|12|13|14",
+            "21|22|23|24",
+            "31|32|33|34",
+        ],
+    );
+    runs.extend([
+        run_over(200.0, 654.0, "2019"),
+        run_over(449.0, 654.0, "2018"),
+    ]);
+    let rules = vec![level(651.0, 70.0, 330.0), level(651.0, 338.0, 560.0)];
+    let table = found_in(runs, rules, false).expect("a table").1;
+    assert_eq!(table[..2], ["2019|<|2018|<", "Net|Rate|Net|Rate"]);
+}
+
+#[test]
 fn a_rule_from_the_first_column_on_is_not_all_of_one_name() {
     // The first cell has no name, and the edge under it goes on under the next.
     let edge = |left, right| level(652.0, left, right);
@@ -515,6 +606,64 @@ fn a_title_is_a_row_when_a_long_rule_is_above_it() {
         over(),
         vec![level(680.0, 72.0, 380.0)],
     );
+}
+
+#[test]
+fn a_name_over_the_values_is_no_title_of_the_table() {
+    // Reports draw one line under all of the table between "At December 31,"
+    // and the years.
+    let below = |names: &str, name: Run, rules: &[Line]| {
+        let runs = [of_each(names), body(), vec![name]].concat();
+        found_in(runs, rules.to_vec(), false).expect("a table").1
+    };
+    let page = |name: Run, rules: &[Line]| below("Item|2022|2023|2024|2025", name, rules);
+    let edge = |left, right| level(665.0, left, right);
+    let whole = [edge(60.0, 390.0)];
+    let strokes = [edge(60.0, 225.0), edge(225.0, 390.0)];
+    for rules in [&whole[..], &strokes] {
+        let names = [
+            run(180.0, 668.0, "Sales"),
+            run_over(280.0, 668.0, "Sales"),
+            run_over(280.0, 668.0, "At December 31,"),
+        ];
+        for name in names {
+            let first = format!("Item|{}|<|<|<", name.text);
+            let table = page(name, rules);
+            assert_eq!(table[..2], [&first[..], "^|2022|2023|2024|2025"]);
+        }
+        // In the middle of the table, of its line, over its first column and
+        // at its right end stands a title.
+        let titles = [
+            run_over(226.0, 668.0, "Sales"),
+            run_over(230.0, 668.0, "Sales"),
+            run(72.0, 668.0, "Sales"),
+            run_to(380.0, 668.0, "2025"),
+        ];
+        for title in titles {
+            assert_eq!(page(title, rules)[0], "Item|2022|2023|2024|2025");
+        }
+        // Where a column has no name of its own, what stands above may be that.
+        let table = below("Item|2022||2024|2025", run(180.0, 668.0, "Sales"), rules);
+        assert_eq!(table[0], "Item|2022||2024|2025");
+    }
+}
+
+#[test]
+fn a_name_over_the_only_values_needs_none_below_it() {
+    let lines = [
+        "2017 or earlier|22%",
+        "2018 to 2020|28%",
+        "2021 and later|50%",
+    ];
+    let columns = [From(72.0), To(380.0)];
+    let mut runs = rows(640.0, 14.0, &columns, &lines);
+    runs.extend([
+        run(72.0, 654.0, "As of June"),
+        run_to(380.0, 668.0, "Vintage"),
+    ]);
+    let table = found_in(runs, vec![level(665.0, 72.0, 380.0)], false);
+    let table = table.expect("a table").1;
+    assert_eq!(table[..2], ["|Vintage", "As of June|"]);
 }
 
 #[test]

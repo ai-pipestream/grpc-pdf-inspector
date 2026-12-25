@@ -104,11 +104,12 @@ impl<'a> TableColumns<'a> {
     /// But a piece of it says something: the lower edges of the cells of two
     /// names meet.
     fn ruled(&self, name: &Segment, row: &Row) -> Option<Span> {
+        let over = |rule: &Rule| self.columns_of(rule);
         let is_under = |rule: &&Rule| {
             self.is_right_under(rule, row.base)
                 && name.shared(rule.left, rule.right) > 0.6 * rule.width().min(name.width())
                 && rule.width() >= 0.7 * name.width()
-                && !self.is_long(rule)
+                && !self.is_under_all(rule)
                 && self.page.looks.take(row.texts.len())
                 && row
                     .texts
@@ -119,15 +120,10 @@ impl<'a> TableColumns<'a> {
                     .count()
                     == 1
         };
-        let over = |rule: &Rule| {
-            let is_looked_at = self.page.looks.take(self.count());
-            let over = is_looked_at.then(|| self.over(rule.left, rule.right));
-            over.flatten()
-        };
         // The edge of a cell is under all of its name and of its columns. If
-        // it begins with the column that says what the rows are about, a name
-        // in that column is of that one alone, and one at its right end is of
-        // its last column.
+        // it begins with the column that says what the rows are about, it is
+        // of a name in its middle: a name in that column is of that one alone,
+        // and one further right leaves it to a name of its own.
         let is_edge = |piece: &&Rule| {
             let has = |left, right| piece.left - 1.0 < left && right < piece.right + 1.0;
             is_under(piece)
@@ -137,7 +133,7 @@ impl<'a> TableColumns<'a> {
                         && has(self.ink[span.first].0, self.ink[span.last].1)
                         && (span.first > self.labels
                             || self.under(name).last > self.labels
-                                && name.middle() - piece.left < 0.75 * piece.width())
+                                && self.is_in_the_middle(name, piece, span))
                 })
         };
         let distance = |rule: &&Rule| (row.base - rule.y).abs();
@@ -162,7 +158,44 @@ impl<'a> TableColumns<'a> {
         let rule = rule
             .filter(|rule| edge.is_none() || is_whole(rule))
             .or(edge)?;
-        Some(over(rule).unwrap_or_else(|| self.under(name)))
+        let span = over(rule).unwrap_or_else(|| self.under(name));
+        let is_further_right = span.first <= self.labels
+            && self.labels < span.last
+            && self.labels < self.under(name).first
+            && !self.is_in_the_middle(name, rule, span);
+        Some(if is_further_right {
+            Span::new(self.labels + 1, span.last)
+        } else {
+            span
+        })
+    }
+
+    /// The columns of a name that stands alone in its line right above `rule`,
+    /// which goes over all of the table. A title does so too: in the middle of
+    /// the table, at its right end, or over the column that says what the rows
+    /// are about. A name that is in none of these places is over all values.
+    fn over_values(&self, row: &Row, rule: &Rule, named: &BTreeSet<usize>) -> Option<Span> {
+        let [name] = &row.texts[..] else {
+            return None;
+        };
+        let (own, last) = (self.under(name), self.count() - 1);
+        if own.first <= self.labels {
+            return None;
+        }
+        let is_title = self.is_in_the_middle(name, rule, Span::new(0, last));
+        let values = Span::new(self.labels + 1, last);
+        let is_of_all = values.is_one()
+            || own.first < last
+                && self.page.looks.take(values.count())
+                && values.all().all(|column| named.contains(&column));
+        (!is_title && is_of_all).then_some(values)
+    }
+
+    /// Whether a name stands in the middle of the rule under it or in the
+    /// middle of the texts of the columns that the rule goes over.
+    fn is_in_the_middle(&self, name: &Segment, rule: &Rule, columns: Span) -> bool {
+        let off = (name.middle() - (rule.left + rule.right) / 2.0).abs();
+        off.min(self.off(name, columns)) <= MIDDLE * self.size
     }
 
     fn is_right_under(&self, rule: &Rule, base: f64) -> bool {
@@ -172,6 +205,22 @@ impl<'a> TableColumns<'a> {
     /// Whether a rule goes over nearly all of the table.
     fn is_long(&self, rule: &Rule) -> bool {
         rule.width() >= 0.9 * (self.xs[self.count()] - self.xs[0])
+    }
+
+    /// Whether a rule under names is one under all of the table. One that
+    /// leaves out the column that says what the rows are about is not, however
+    /// narrow that column is.
+    fn is_under_all(&self, rule: &Rule) -> bool {
+        let leaves_out = |span: Span| self.labels < span.first && !span.is_one();
+        self.is_long(rule) && !self.columns_of(rule).is_some_and(leaves_out)
+    }
+
+    /// The columns that a rule goes over.
+    fn columns_of(&self, rule: &Rule) -> Option<Span> {
+        let is_looked_at = self.page.looks.take(self.count());
+        is_looked_at
+            .then(|| self.over(rule.left, rule.right))
+            .flatten()
     }
 
     /// Whether one of those is between two lines of text.
@@ -360,6 +409,10 @@ impl<'a> TableColumns<'a> {
 const OFF: f64 = 0.6;
 const OFF_IN_TWO: f64 = 0.35;
 
+/// How far off the middle of a rule or of some columns a name still stands in
+/// it, in font sizes.
+const MIDDLE: f64 = 1.0;
+
 /// Files write the names of several columns in one go, with no more than the
 /// space between two words between them. They are names of their own when
 /// each column they go over has one that stands over its values, and not each
@@ -441,12 +494,16 @@ impl Line {
     /// The names of a line, which go over no other columns than some. `named`
     /// are the columns with names of their own in the lines below.
     fn new(row: &Row, most: Span, named: &BTreeSet<usize>, columns: &TableColumns<'_>) -> Self {
-        let long = || columns.rules().iter().filter(|rule| columns.is_long(rule));
+        let mut rules = columns.rules().iter();
+        let under_all =
+            rules.find(|rule| columns.is_right_under(rule, row.base) && columns.is_under_all(rule));
+        let over_values = under_all.and_then(|rule| columns.over_values(row, rule, named));
         let above = row.base + 0.6 * columns.size..row.base + NEAR * columns.size;
+        let mut rules = columns.rules().iter();
         let mut line = Self {
             base: row.base,
-            has_rule: long().any(|rule| columns.is_right_under(rule, row.base)),
-            is_inside: long().any(|rule| above.contains(&rule.y)),
+            has_rule: under_all.is_some() && over_values.is_none(),
+            is_inside: rules.any(|rule| above.contains(&rule.y) && columns.is_long(rule)),
             ..Self::default()
         };
         let mut groups = columns.grouped(row, most, named).into_iter().flatten();
@@ -456,7 +513,8 @@ impl Line {
             } else {
                 None
             };
-            let span = group
+            let span = over_values
+                .or(group)
                 .or_else(|| columns.ruled(name, row))
                 .unwrap_or_else(|| columns.centred(name, row));
             let within = |column: usize| column.clamp(most.first, most.last);
