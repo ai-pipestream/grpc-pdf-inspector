@@ -153,7 +153,15 @@ impl<'a> TableColumns<'a> {
             .into_iter()
             .filter(|edge| distance(edge) < nearest + 0.5)
             .max_by(|a, b| by(a.width(), b.width()).then(by(b.left, a.left)));
-        let rule = edge.or(rule)?;
+        // The whole line under one name is the name's, however many pieces it
+        // is drawn in. But one that begins with the column that says what the
+        // rows are about is of other cells too, if the name has an edge.
+        let is_whole = |rule: &&Rule| {
+            distance(rule) < nearest + 0.5 && over(rule).is_none_or(|span| span.first > self.labels)
+        };
+        let rule = rule
+            .filter(|rule| edge.is_none() || is_whole(rule))
+            .or(edge)?;
         Some(over(rule).unwrap_or_else(|| self.under(name)))
     }
 

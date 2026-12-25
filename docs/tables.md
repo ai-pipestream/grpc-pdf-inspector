@@ -35,10 +35,10 @@ page, boxes behind words, diagrams, charts, lists and forms.
   them (`header_rows.rs`). It is 0 when the first row holds values like all
   others. A name can be over several columns (`names.rs`): those that the line
   under it goes over or, without a line, those around its middle. Many files
-  draw that line in pieces. A piece that is the edge of the name's own cell says
-  which columns, and pieces of one column each are read as one line, unless
-  several names stand over it. A label can be beside a group of rows
-  (`labels.rs`).
+  draw that line in pieces. Those that touch are one line, and under one name
+  alone all of it is that name's. Where several names stand over it, each has
+  the piece that is the edge of its own cell. A label can be beside a group of
+  rows (`labels.rs`).
 
 ## How long a page may take
 

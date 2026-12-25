@@ -71,6 +71,16 @@ fn the_nearest_rule_says_what_a_name_is_over() {
         level(666.0, 218.0, 262.0),
     ];
     check(&read, names, rules);
+    // And with a second name, so that the nearest one is under both.
+    let rules = vec![
+        level(661.0, 178.0, 322.0),
+        level(666.0, 178.0, 262.0),
+        level(666.0, 262.0, 382.0),
+    ];
+    let mut names = of_each("Item|2022|2023|2024|2025");
+    names.extend([run(180.0, 668.0, "Sales"), run(350.0, 668.0, "Costs")]);
+    let read = ["Item|Sales|<|Costs|<", "^|2022|2023|2024|2025"];
+    check(&read, names, rules);
 }
 
 #[test]
@@ -110,14 +120,25 @@ fn the_rules_of_two_names_may_meet() {
                 names.extend([run(200.0, 668.0, "Sales"), run(320.0, 668.0, "Costs")]);
                 let read = ["Item|Sales|<|Costs|<", "^|2022|2023|2024|2025"];
                 check(&read, names, rules.clone());
-                // The second cell may be empty. A line under all of the table
-                // makes a title of a single name.
-                if more.len() != whole.len() {
-                    let mut names = of_each("Item|2022|2023|2024|2025");
-                    names.push(run(200.0, 668.0, "Sales"));
-                    let read = ["Item|Sales|<|2024|2025", "^|2022|2023|^|^"];
-                    check(&read, names, rules.clone());
-                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_line_under_one_name_alone_is_all_of_it_that_names() {
+    // The pieces are the upper edges of cells below that have no names here,
+    // and the name stands over the first of them.
+    let edge = |left, right| level(665.0, left, right);
+    let two = [(178.0, 261.0), (261.4, 382.0)].map(|(a, b)| edge(a, b));
+    let three = [(178.0, 261.0), (261.0, 321.0), (321.5, 382.0)].map(|(a, b)| edge(a, b));
+    for pieces in [&two[..], &three] {
+        for left in [180.0, 200.0, 262.0] {
+            for rules in [pieces.to_vec(), pieces.iter().rev().copied().collect()] {
+                let mut names = of_each("Item|2022|2023|2024|2025");
+                names.push(run(left, 668.0, "Sales"));
+                let read = ["Item|Sales|<|<|<", "^|2022|2023|2024|2025"];
+                check(&read, names, rules);
             }
         }
     }
@@ -137,6 +158,17 @@ fn the_edge_of_a_cell_is_under_all_of_its_name_and_its_columns() {
     let mut names = of_each("Item|2022|2023|2024|2025");
     names.push(run_over(280.0, 668.0, "Sales of all goods"));
     let read = ["Item|Sales of all goods|<|<|<", "^|2022|2023|2024|2025"];
+    check(&read, names, rules);
+    // With another name over that line, it is over what is around its middle:
+    // the piece under most of it goes under its first two columns alone.
+    let rules = vec![edge(178.0, 275.0), edge(275.0, 322.0), edge(322.0, 382.0)];
+    let mut names = of_each("Item|2022|2023|2024|2025");
+    names.push(run_over(259.5, 668.0, "Three months until December"));
+    names.push(run(361.0, 668.0, "Year"));
+    let read = [
+        "Item|Three months until December|<|<|Year 2025",
+        "^|2022|2023|2024|^",
+    ];
     check(&read, names, rules);
     // One that ends within the texts of the next column is not over it.
     let columns = [From(72.0), From(180.0), From(262.0)];
@@ -181,9 +213,13 @@ fn a_name_may_be_over_the_first_column_and_others() {
         run_to(380.0, 654.0, "Price"),
     ]);
     let edge = |left, right| level(652.0, left, right);
-    let rules = vec![edge(70.0, 260.0), edge(260.0, 330.0), edge(330.0, 382.0)];
-    let table = found_in(runs, rules, true).expect("a table").1;
-    assert_eq!(table[0], "Period|<|Shares|Price");
+    let others = [edge(263.0, 330.0), edge(333.0, 382.0)];
+    let one = [edge(70.0, 260.0), edge(260.0, 330.0), edge(330.0, 382.0)];
+    let two = [edge(70.0, 160.0), edge(160.0, 260.0), others[0], others[1]];
+    for rules in [&one[..], &two] {
+        let table = found_in(runs.clone(), rules.to_vec(), true).expect("a table");
+        assert_eq!(table.1[0], "Period|<|Shares|Price");
+    }
 }
 
 #[test]
@@ -199,6 +235,12 @@ fn a_rule_from_the_first_column_on_is_not_all_of_one_name() {
     let mut names = of_each("|2022|2023|2024|2025");
     names.extend([run(72.0, 668.0, "Item"), run(262.0, 668.0, "Sales")]);
     let read = ["Item|2022|Sales|<|2025", "^|^|2023|2024|^"];
+    check(&read, names, rules);
+    // The edge under the first cell goes on under the first name alone.
+    let rules = vec![edge(60.0, 178.0), edge(178.0, 260.0), edge(263.0, 382.0)];
+    let mut names = of_each("Item|2022|2023|2024|2025");
+    names.extend([run(200.0, 668.0, "Sales"), run(320.0, 668.0, "Costs")]);
+    let read = ["Item|Sales|<|Costs|<", "^|2022|2023|2024|2025"];
     check(&read, names, rules);
 }
 
