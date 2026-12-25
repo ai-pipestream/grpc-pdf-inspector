@@ -522,11 +522,15 @@ draw their tables with `+---+`, programs and equations.
   garbled, even when they are of the kinds that lead from one text to the
   next. What is asked of a run by itself (signs that are most of it, lost
   characters, marks of a wrong encoding) is asked as before.
-- *Patches* `657e052` and `f30323b`: such a word is spared when it is a formula
+- *Patches* `657e052`, `f30323b` and `5aa4667`: such a word is spared when it
+  is a formula, what a line has of one, or a value with marks of footnotes
   (`src/text_quality/formula.rs`), with each number and each operator where one
-  can stand: `1*2+3^4` and `1+~!2` are, `![@]#` and `!9"5&` are not. Brackets
-  and the signs of comparisons are no kinds of sign, because programs put them
-  together (`<=>`).
+  can stand: `1*2+3^4`, `1+~!2`, `|12|+|34|*|56|` and `0.45*#&` are, `![@]#`,
+  `!9"5&` and `+$#1*2^3` are not. Of the 38,000 such words on pages whose fonts
+  decode to nothing 2.4 per cent pass for one, and the verdict on each of 41,000
+  pages is the same with and without the last of the three. Brackets and the
+  signs of comparisons are no kinds of sign, because programs put them together
+  (`<=>`).
 - *Patch* `e1115ca`: two runs touch when the gap between them is one that the
   extraction writes no space for. Both ask `src/extractor/word_gap.rs`: 0.13 of
   the letters' size between two small letters, 0.25 before a mark that closes
