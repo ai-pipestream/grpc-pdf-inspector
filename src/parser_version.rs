@@ -10,7 +10,7 @@
 //! the dependency moved to 1.17.0, and nothing failed.
 //!
 //! Cargo publishes no environment variable for a dependency's version, and
-//! this crate deliberately has no build script (see `AGENTS.md`: codegen is
+//! this crate deliberately has no build script (see `README.md`: codegen is
 //! dev-time, the image has no protoc and no build tooling). What is left is
 //! the manifest itself, which `include_str!` makes available to `const`
 //! evaluation. Everything below therefore runs at compile time, allocates

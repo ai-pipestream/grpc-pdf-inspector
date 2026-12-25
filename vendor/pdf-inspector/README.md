@@ -139,7 +139,25 @@ reasons in `docs/capture-deferrals.md`.
 - **Symbol soup is garbled text** (`src/text_quality.rs`). A page whose
   characters are mostly rare ASCII symbols (glyph codes passed through by a
   font with no ToUnicode CMap) is SUSPECTED_GARBLED, which the letter
-  statistics could not say because such a page has almost no letters.
+  statistics could not say because such a page has almost no letters. A page
+  whose letters read as a language and whose words are whole is not: a manual
+  draws its tables with `+---+`, and a program is full of braces.
+- **A page is judged by all of its text** (`src/text_quality.rs`). One run
+  that was mostly signs (a line of a program, a rule made of equals signs, an
+  equation) condemned its whole page, and so did a table of codes of one
+  letter each. Runs of signs now count once they are a fifth of the page, or
+  when the page as a whole is mostly signs; leaders of every kind count as
+  nothing beside letters or digits; and letters that are no language have to
+  be none in the page's words either. A word is read whole when the page shows
+  it in several runs.
+- **Letters of expert fonts have their characters**
+  (`src/tounicode/expert.rs`, `src/glyph_names.rs`, `src/extractor/fonts.rs`).
+  Adobe keeps old-style digits, small capitals and the pieces of tall brackets
+  in the private use area, so a `1` named `oneoldstyle` came out as U+F731 and
+  a page of such numbers counted as not decoded. They are read as the digits,
+  letters and signs they stand for, by their glyph names, by names that are
+  codes (`uniF731`) and in ToUnicode maps, but not in a font of icons, which
+  has codes of its own there.
 - **Detection follows the text rendering mode** (`src/detector.rs`). The
   byte scanner counted every show operator as text, including the hundreds
   of invisible (Tr 3) ones behind a searchable scan's page image, so such a
