@@ -62,7 +62,15 @@ fn the_nearest_rule_says_what_a_name_is_over() {
     let mut names = of_each("Item|2022|2023|2024|2025");
     names.push(run(180.0, 668.0, "Sales"));
     let rules = vec![level(661.0, 178.0, 322.0), level(666.0, 178.0, 262.0)];
-    check(&["Item|Sales|<|2024|2025", "^|2022|2023|^|^"], names, rules);
+    let read = ["Item|Sales|<|2024|2025", "^|2022|2023|^|^"];
+    check(&read, names.clone(), rules);
+    // The same with the nearest one in pieces.
+    let rules = vec![
+        level(661.0, 178.0, 322.0),
+        level(666.0, 178.0, 218.0),
+        level(666.0, 218.0, 262.0),
+    ];
+    check(&read, names, rules);
 }
 
 #[test]
@@ -83,11 +91,114 @@ fn a_rule_in_pieces_is_the_whole_one_that_the_page_shows() {
         let read = ["Item|Sales|<|<|<", "^|2022|2023|2024|2025"];
         check(&read, names, rules);
     }
-    // Two rules with more than that between them are two.
+}
+
+#[test]
+fn the_rules_of_two_names_may_meet() {
+    // They are the lower edges of two cells. A file may draw those of the
+    // cells below as well, and all of them once more as one.
+    let edge = |left, right| level(665.0, left, right);
+    let cells = [(178.0, 218.0), (218.0, 261.0), (261.0, 321.0)].map(|(a, b)| edge(a, b));
+    let whole = [edge(60.0, 382.0)];
+    for gap in [0.0, 0.4, 0.5, 2.0] {
+        let edges = [edge(178.0, 261.0), edge(261.0 + gap, 382.0)];
+        for more in [&[][..], &cells, &whole] {
+            let mut rules = [&edges, more].concat();
+            for _ in 0..2 {
+                rules.reverse();
+                let mut names = of_each("Item|2022|2023|2024|2025");
+                names.extend([run(200.0, 668.0, "Sales"), run(320.0, 668.0, "Costs")]);
+                let read = ["Item|Sales|<|Costs|<", "^|2022|2023|2024|2025"];
+                check(&read, names, rules.clone());
+                // The second cell may be empty. A line under all of the table
+                // makes a title of a single name.
+                if more.len() != whole.len() {
+                    let mut names = of_each("Item|2022|2023|2024|2025");
+                    names.push(run(200.0, 668.0, "Sales"));
+                    let read = ["Item|Sales|<|2024|2025", "^|2022|2023|^|^"];
+                    check(&read, names, rules.clone());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_edge_of_a_cell_is_under_all_of_its_name_and_its_columns() {
+    let edge = |left, right| level(665.0, left, right);
+    // The widest one, if a file draws those of the cells below as well.
+    let rules = vec![edge(178.0, 262.0), edge(178.0, 322.0), edge(322.0, 382.0)];
     let mut names = of_each("Item|2022|2023|2024|2025");
-    names.extend([run(200.0, 668.0, "Sales"), run(320.0, 668.0, "Costs")]);
-    let rules = vec![level(665.0, 178.0, 261.0), level(665.0, 263.0, 382.0)];
-    let read = ["Item|Sales|<|Costs|<", "^|2022|2023|2024|2025"];
+    names.extend([run(180.0, 668.0, "Sales"), run(350.0, 668.0, "Costs")]);
+    let read = ["Item|Sales|<|<|Costs 2025", "^|2022|2023|2024|^"];
+    check(&read, names, rules);
+    // A name over the end of one is over the line that both of them make.
+    let rules = vec![edge(178.0, 262.0), edge(262.0, 382.0)];
+    let mut names = of_each("Item|2022|2023|2024|2025");
+    names.push(run_over(280.0, 668.0, "Sales of all goods"));
+    let read = ["Item|Sales of all goods|<|<|<", "^|2022|2023|2024|2025"];
+    check(&read, names, rules);
+    // One that ends within the texts of the next column is not over it.
+    let columns = [From(72.0), From(180.0), From(262.0)];
+    let mut runs = rows(
+        640.0,
+        14.0,
+        &columns,
+        &[
+            "Net sales|goods|all that was sold in a year",
+            "Costs|work|all that was paid for that",
+            "Taxes|state|all that was paid upon it",
+        ],
+    );
+    runs.extend([
+        run(72.0, 654.0, "Item"),
+        run(180.0, 654.0, "Kind"),
+        run_to(382.0, 654.0, "Meaning"),
+    ]);
+    let edge = |left, right| level(652.0, left, right);
+    let rules = vec![edge(60.0, 178.0), edge(178.0, 335.0), edge(335.0, 390.0)];
+    let table = found_in(runs, rules, true).expect("a table").1;
+    assert_eq!(table[0], "Item|Kind|Meaning");
+}
+
+#[test]
+fn a_name_may_be_over_the_first_column_and_others() {
+    // The first and the last day of each have columns of their own.
+    let columns = [From(72.0), From(160.0), To(320.0), To(380.0)];
+    let mut runs = rows(
+        640.0,
+        14.0,
+        &columns,
+        &[
+            "01.05.2023|31.05.2023|213|17.28",
+            "01.06.2023|30.06.2023|118|16.10",
+            "01.07.2023|31.07.2023|307|18.55",
+        ],
+    );
+    runs.extend([
+        run_over(150.0, 654.0, "Period"),
+        run_to(320.0, 654.0, "Shares"),
+        run_to(380.0, 654.0, "Price"),
+    ]);
+    let edge = |left, right| level(652.0, left, right);
+    let rules = vec![edge(70.0, 260.0), edge(260.0, 330.0), edge(330.0, 382.0)];
+    let table = found_in(runs, rules, true).expect("a table").1;
+    assert_eq!(table[0], "Period|<|Shares|Price");
+}
+
+#[test]
+fn a_rule_from_the_first_column_on_is_not_all_of_one_name() {
+    // The first cell has no name, and the edge under it goes on under the next.
+    let edge = |left, right| level(652.0, left, right);
+    let rules = vec![edge(60.0, 222.0), edge(222.0, 262.0), edge(262.0, 382.0)];
+    let names = of_each("|2022|2023|2024|2025");
+    check(&["|2022|2023|2024|2025"], names, rules);
+    // A name in the first column says what the rows are about.
+    let edge = |left, right| level(665.0, left, right);
+    let rules = vec![edge(60.0, 222.0), edge(222.0, 322.0), edge(322.0, 382.0)];
+    let mut names = of_each("|2022|2023|2024|2025");
+    names.extend([run(72.0, 668.0, "Item"), run(262.0, 668.0, "Sales")]);
+    let read = ["Item|2022|Sales|<|2025", "^|^|2023|2024|^"];
     check(&read, names, rules);
 }
 

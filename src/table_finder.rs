@@ -204,7 +204,8 @@ impl Rule {
         self.right.min(right) - self.left.max(left)
     }
 
-    fn all_of(lines: &[Line], boxes: &[Shade]) -> Vec<Self> {
+    /// The lines of a page as it draws them, from the top down.
+    fn drawn(lines: &[Line], boxes: &[Shade]) -> Vec<Self> {
         let lines = lines
             .iter()
             .filter(|line| (line.y1 - line.y2).abs() < 1.0 && (line.x1 - line.x2).abs() > 4.0)
@@ -221,15 +222,16 @@ impl Rule {
                 left: shade.x,
                 right: shade.x + shade.width,
             });
-        // Many files draw a line in pieces, one for each column, and some of
-        // them the whole line over those.
-        Self::whole(lines.chain(boxes).collect(), 0.5, 0.5)
+        let mut drawn: Vec<Self> = lines.chain(boxes).collect();
+        drawn.sort_by(|a, b| by(b.y, a.y));
+        drawn
     }
 
-    /// The rules from the top down, pieces of one as a whole: those less than
-    /// `height` below each other, with no more than `gap` between them.
+    /// Lines from the top down, pieces of one as a whole: those less than
+    /// `height` below each other, with no more than `gap` between them. Many
+    /// files draw a line in pieces, one for each column, and some of them the
+    /// whole line over those.
     fn whole(mut rules: Vec<Self>, height: f64, gap: f64) -> Vec<Self> {
-        rules.sort_by(|a, b| by(b.y, a.y));
         let mut out: Vec<Self> = Vec::new();
         for level in rules.chunk_by_mut(|a, b| a.y - b.y < height) {
             level.sort_by(|a, b| by(a.left, b.left).then(by(b.y, a.y)));
@@ -270,6 +272,9 @@ pub struct Page {
     runs: Vec<Rc<Run>>,
     lines: Vec<Line>,
     boxes: Vec<Shade>,
+    /// The level ones of its lines as it draws them, and with their pieces as
+    /// one.
+    pieces: Vec<Rule>,
     rules: Vec<Rule>,
     area: Area,
     /// How much of it may still be looked at.
@@ -318,15 +323,22 @@ impl Page {
                 ..Self::default()
             };
         }
-        let rules = Rule::all_of(&lines, &boxes);
         Self {
             runs,
             lines,
             boxes,
-            rules,
             area,
             looks,
+            ..Self::default()
         }
+        .with_rules()
+    }
+
+    /// The same page with its level lines.
+    fn with_rules(mut self) -> Self {
+        self.pieces = Rule::drawn(&self.lines, &self.boxes);
+        self.rules = Rule::whole(self.pieces.clone(), 0.5, 0.5);
+        self
     }
 }
 

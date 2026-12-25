@@ -33,8 +33,12 @@ page, boxes behind words, diagrams, charts, lists and forms.
   middle of the space between the texts where it draws none.
 - **Names.** `Grid::names` counts the rows at the top that name what is below
   them (`header_rows.rs`). It is 0 when the first row holds values like all
-  others. A name can be over several columns (`names.rs`), and a label can be
-  beside a group of rows (`labels.rs`).
+  others. A name can be over several columns (`names.rs`): those that the line
+  under it goes over or, without a line, those around its middle. Many files
+  draw that line in pieces. A piece that is the edge of the name's own cell says
+  which columns, and pieces of one column each are read as one line, unless
+  several names stand over it. A label can be beside a group of rows
+  (`labels.rs`).
 
 ## How long a page may take
 
@@ -42,9 +46,9 @@ Most steps go over the texts and lines of a page a few times. Some look at one
 of them for each of another, and on a page made to be slow those looks multiply.
 They are counted (`looks.rs`): up to 30 million to find the tables that the page
 draws, and as many again for those without lines. A page that needs more for the
-second is left with the tables it draws, one that needs more for the first has
-none, and `Tables::is_crowded` says so. The busiest of some 36,000 real pages
-needs 4.6 million.
+second is left with the tables it draws, which may take as many once more to
+finish. One that needs more for the first has none. `Tables::is_crowded` says so
+in both cases. The busiest of some 36,000 real pages needs 4.6 million.
 
 ## Tests
 

@@ -45,7 +45,10 @@ impl<'a> TableColumns<'a> {
 
     /// The level lines of the page, to look at each of them.
     pub(super) fn rules(&self) -> &'a [Rule] {
-        let rules = &self.page.rules;
+        self.each_of(&self.page.rules)
+    }
+
+    fn each_of(&self, rules: &'a [Rule]) -> &'a [Rule] {
         if self.page.looks.take(rules.len()) {
             rules
         } else {
@@ -98,6 +101,8 @@ impl<'a> TableColumns<'a> {
 
     /// The columns that a rule under a name says it is over. A rule under
     /// several texts or under all of the table parts rows, and says nothing.
+    /// But a piece of it says something: the lower edges of the cells of two
+    /// names meet.
     fn ruled(&self, name: &Segment, row: &Row) -> Option<Span> {
         let is_under = |rule: &&Rule| {
             self.is_right_under(rule, row.base)
@@ -114,18 +119,42 @@ impl<'a> TableColumns<'a> {
                     .count()
                     == 1
         };
-        let distance = |rule: &Rule| (row.base - rule.y).abs();
+        let over = |rule: &Rule| {
+            let is_looked_at = self.page.looks.take(self.count());
+            let over = is_looked_at.then(|| self.over(rule.left, rule.right));
+            over.flatten()
+        };
+        // The edge of a cell is under all of its name and of its columns. If
+        // it begins with the column that says what the rows are about, a name
+        // in that column is of that one alone, and one at its right end is of
+        // its last column.
+        let is_edge = |piece: &&Rule| {
+            let has = |left, right| piece.left - 1.0 < left && right < piece.right + 1.0;
+            is_under(piece)
+                && has(name.left, name.right)
+                && over(piece).is_some_and(|span| {
+                    !span.is_one()
+                        && has(self.ink[span.first].0, self.ink[span.last].1)
+                        && (span.first > self.labels
+                            || self.under(name).last > self.labels
+                                && name.middle() - piece.left < 0.75 * piece.width())
+                })
+        };
+        let distance = |rule: &&Rule| (row.base - rule.y).abs();
         let rule = self
             .rules()
             .iter()
             .filter(is_under)
-            .min_by(|a, b| by(distance(a), distance(b)))?;
-        let over = if self.page.looks.take(self.count()) {
-            self.over(rule.left, rule.right)
-        } else {
-            None
-        };
-        Some(over.unwrap_or_else(|| self.under(name)))
+            .min_by(|a, b| by(distance(a), distance(b)));
+        let pieces = self.each_of(&self.page.pieces).iter();
+        let edges: Vec<&Rule> = pieces.filter(is_edge).collect();
+        let nearest = edges.iter().chain(&rule).map(distance).fold(1e9, f64::min);
+        let edge = edges
+            .into_iter()
+            .filter(|edge| distance(edge) < nearest + 0.5)
+            .max_by(|a, b| by(a.width(), b.width()).then(by(b.left, a.left)));
+        let rule = edge.or(rule)?;
+        Some(over(rule).unwrap_or_else(|| self.under(name)))
     }
 
     fn is_right_under(&self, rule: &Rule, base: f64) -> bool {

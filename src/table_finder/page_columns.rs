@@ -11,7 +11,7 @@ use super::drawn::level_lines;
 use super::looks::Looks;
 use super::runs::{Run, by, lines_of, median};
 use super::values::{is_entry, is_number, is_year, without_leader};
-use super::{Area, Page, Rule};
+use super::{Area, Page};
 
 /// The least lines of prose that fill a column.
 const LINES_OF_PROSE: usize = 6;
@@ -605,9 +605,7 @@ impl PageColumns {
             .boxes
             .push(*shade);
         }
-        for part in &mut out.parts {
-            part.rules = Rule::all_of(&part.lines, &part.boxes);
-        }
+        out.parts = out.parts.into_iter().map(Page::with_rules).collect();
         out
     }
 
