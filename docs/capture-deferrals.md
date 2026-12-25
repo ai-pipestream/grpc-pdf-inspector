@@ -515,6 +515,12 @@ draw their tables with `+---+`, programs and equations.
   language and fewer than one in ten of its words has a sign between two
   letters. A dollar between letters is a lost space only where different
   words stand before it.
+- *Patch* `4a056f4`: a page gets the same verdict however its text is cut
+  into runs. Runs that touch are read as one text where words and letters are
+  asked for. A word of signs alone with three kinds of rare sign or more is
+  broken like one that has a sign between two letters. A page of nothing but
+  signs is garbled, even when they are of the kinds that lead from one text to
+  the next.
 - *Measured* in what the service sends, with the patch below: pages called
   garbled went from 14 to 7 of 503 (ParseBench), from 59 to 29 of 4,999
   (DocLayNet's test pages), from 203 to 49 of 29,614 (its training pages),
@@ -537,9 +543,18 @@ that a producer writes from it says the same.
   letters, and the pieces of tall brackets have the characters they stand
   for. In a ToUnicode map only when all of its private characters are
   Adobe's, because a font of icons has codes of its own there.
+- *Patch* `159cebe`: that rule decides for every private character of a font.
+  The pieces of brackets and marks like `©` were read in any text before, and
+  an icon at one of their codes became a bracket. The private characters of
+  all three areas of Unicode count. Those of Adobe's that Unicode has nothing
+  for (`rupiah`, the accents of capitals) no longer stop the others. Letters
+  anywhere in a range are letters. Names that are codes, such as `uniF731`,
+  are read by the rule of a map. The pieces of brackets in `Symbol` have
+  their widths (`src/extractor/base14.rs`).
 - *Measured*: pages with private characters went from 16 to 0 of the 868 of
-  papers, from 46 to 0 of DocLayNet's 4,993 test pages and from 254 to 12 of
-  its 29,544 training pages; what is left there are icons.
+  papers, from 46 to 0 of DocLayNet's 4,993 test pages and from 254 to 13 of
+  its 29,544 training pages; what is left there are icons, and one page whose
+  font has a single piece of a bracket and no letter beside it.
 - *Tests*: the crate's `tounicode/expert/tests.rs`; `tests/expert_letters.rs`
   reads a report through a running server.
 

@@ -147,16 +147,18 @@ reasons in `docs/capture-deferrals.md`.
   equation) condemned its whole page, and so did a table of codes of one
   letter each. Runs of signs now count once they are a fifth of the page, or
   when the page as a whole is mostly signs; leaders of every kind count as
-  nothing; and letters that are no language have to be none in the page's
-  words either.
+  nothing beside letters or digits; and letters that are no language have to
+  be none in the page's words either. A word is read whole when the page shows
+  it in several runs.
 - **Letters of expert fonts have their characters**
-  (`src/tounicode/expert.rs`, `src/glyph_names.rs`, `src/text_utils.rs`).
-  Adobe keeps old-style digits, small capitals and the pieces of tall
-  brackets in the private use area, so a `1` named `oneoldstyle` came out as
-  U+F731 and a page of such numbers counted as not decoded. They are read as
-  the digits, letters and signs they stand for, by their glyph names and in
-  ToUnicode maps, but not in a font of icons, which has codes of its own
-  there.
+  (`src/tounicode/expert.rs`, `src/glyph_names.rs`,
+  `src/extractor/fonts.rs`, `src/extractor/base14.rs`). Adobe keeps old-style
+  digits, small capitals and the pieces of tall brackets in the private use
+  area, so a `1` named `oneoldstyle` came out as U+F731 and a page of such
+  numbers counted as not decoded. They are read as the digits, letters and
+  signs they stand for, by their glyph names, by names that are codes
+  (`uniF731`) and in ToUnicode maps, but not in a font of icons, which has
+  codes of its own there.
 - **Detection follows the text rendering mode** (`src/detector.rs`). The
   byte scanner counted every show operator as text, including the hundreds
   of invisible (Tr 3) ones behind a searchable scan's page image, so such a
