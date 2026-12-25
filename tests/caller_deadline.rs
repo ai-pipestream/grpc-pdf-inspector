@@ -167,20 +167,25 @@ async fn a_parse_ends_at_its_callers_deadline() {
     assert_eq!(whole.pages, PAGES as usize);
     assert_eq!(harness.metrics.snapshot().caller_deadlines_passed, 0);
 
-    // How long the upload and the parse take changes from call to call, so the
-    // time given is moved until it ends between the two.
-    let (mut low, mut high) = (whole.opened, whole.total);
-    let cut = loop {
-        assert!(high - low > Duration::from_millis(1), "no call was cut off");
-        let timeout = low + (high - low) / 3;
+    // How long the upload and the parse take changes from call to call on a busy
+    // machine, so the time given follows what the last call did until it ends
+    // between the two. It never settles on a time that an earlier, slower call
+    // suggested.
+    let mut timeout = whole.opened + (whole.total - whole.opened) / 3;
+    let mut cut = None;
+    for _ in 0..200 {
         let header = format!("{}u", timeout.as_micros());
         let ended = call(&harness, frames.clone(), true, Some(&header)).await;
         match &ended.outcome {
-            Ok(()) => high = timeout,
-            Err(status) if status.message().ends_with("during the parse") => break ended,
-            Err(_) => low = timeout,
+            Ok(()) => timeout = timeout * 9 / 10,
+            Err(status) if status.message().ends_with("during the parse") => {
+                cut = Some(ended);
+                break;
+            }
+            Err(_) => timeout = timeout * 21 / 20,
         }
-    };
+    }
+    let cut = cut.expect("a call is cut off");
     assert_passed(&cut, "during the parse");
     assert!(cut.pages < PAGES as usize, "every page came");
     let counted = harness.metrics.snapshot();

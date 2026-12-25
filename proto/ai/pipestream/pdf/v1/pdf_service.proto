@@ -66,7 +66,8 @@ service PdfParseService {
   //                       that names page 0, sets both `options.pages`
   //                       and a span, runs backwards, or selects no page
   //                       the document has
-  //   DEADLINE_EXCEEDED   the call held its parse slot past
+  //   DEADLINE_EXCEEDED   the caller's own deadline passed, or the call held
+  //                       its parse slot past
   //                       `ServerLimits.max_parse_seconds`, its upload
   //                       was still arriving after the server's upload
   //                       budget (a minute by default), or its upload
