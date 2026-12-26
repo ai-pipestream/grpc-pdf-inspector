@@ -18,7 +18,8 @@ use grpc_pdf_inspector::service::{PdfGrpc, server};
 use grpc_pdf_inspector::{Limits, Metrics};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::sync::mpsc;
-use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::transport::server::TcpIncoming;
 use tonic::{Code, Request, Status};
 
 const PAGES: u32 = 300;
@@ -55,12 +56,14 @@ async fn start(limits: Limits) -> Harness {
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("an address");
+    // As the binary does.
+    let incoming = TcpIncoming::from(listener).with_nodelay(Some(true));
     let metrics = Metrics::new();
     let service = PdfGrpc::with_metrics(limits, Arc::clone(&metrics)).into_service();
     tokio::spawn(
         server(65_535)
             .add_service(service)
-            .serve_with_incoming(TcpListenerStream::new(listener)),
+            .serve_with_incoming(incoming),
     );
     Harness {
         client: connect(addr).await,
@@ -70,6 +73,9 @@ async fn start(limits: Limits) -> Harness {
 
 async fn connect(addr: SocketAddr) -> PdfParseServiceClient<Untimed> {
     let socket = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    // Otherwise the end of every window waits for an acknowledgement that the
+    // other side may hold back for 40 ms, and an upload takes 3 s, not 3 ms.
+    socket.set_nodelay(true).expect("TCP_NODELAY");
     let (sender, connection) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
         // The default would take a whole document from a reader that stopped.
         .initial_stream_window_size(65_535)
