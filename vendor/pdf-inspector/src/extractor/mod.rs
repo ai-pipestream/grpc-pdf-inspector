@@ -5,12 +5,13 @@
 mod base14;
 mod content_decode;
 pub(crate) mod content_stream;
-mod fonts;
+pub(crate) mod fonts;
 mod gutters;
 mod layout;
 mod links;
 mod reading_order;
 pub(crate) mod underline;
+pub(crate) mod word_gap;
 mod xobjects;
 
 use crate::text_utils::{is_cjk_char, is_rtl_text};
@@ -26,6 +27,7 @@ use std::path::Path;
 
 use content_stream::{extract_page_text_items_with_forms, PageTurn};
 use links::{extract_form_fields, extract_page_links};
+use word_gap::widest_in_a_word;
 
 // Re-export public types so existing `crate::extractor::X` paths keep working.
 pub use crate::text_utils::{is_bold_font, is_italic_font};
@@ -1581,24 +1583,7 @@ pub(crate) fn merge_text_items(items: Vec<TextItem>) -> Vec<TextItem> {
                     break;
                 }
                 // Insert space at word boundaries.
-                // Base threshold 0.08; raised to 0.13 for lowercase→lowercase
-                // junctions to accommodate Tc/Tw character-spacing adjustments
-                // that shift advance widths relative to Td positioning.
-                let threshold = {
-                    let prev_last = text.trim_end().chars().last();
-                    let next_first = next.text.trim_start().chars().next();
-                    // Never insert space before joining punctuation
-                    if next_first.is_some_and(|c| matches!(c, '.' | ',' | ';' | ')' | ']' | '}')) {
-                        first.font_size * 0.25
-                    } else if prev_last.is_some_and(|c| c.is_lowercase())
-                        && next_first.is_some_and(|c| c.is_lowercase())
-                    {
-                        // Lowercase→lowercase: likely mid-word, use wider threshold
-                        first.font_size * 0.13
-                    } else {
-                        first.font_size * 0.08
-                    }
-                };
+                let threshold = first.font_size * widest_in_a_word(&text, &next.text);
                 let needs_bullet_space = *preserve_stream_order
                     && is_standalone_bullet_text(&text)
                     && !next.text.trim().is_empty();

@@ -1,8 +1,8 @@
 //! Glyph name to Unicode mapping
 //!
-//! This module provides mapping from Adobe Glyph List and related names
-//! to Unicode characters.
+//! This module maps the names of the Adobe Glyph List and related ones.
 
+use crate::tounicode::expert::expert_letter;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -4550,20 +4550,18 @@ static GLYPH_TO_UNICODE: LazyLock<HashMap<&'static str, char>> = LazyLock::new(|
     m
 });
 
-/// Convert a glyph name to its Unicode character
-pub fn glyph_to_char(name: &str) -> Option<char> {
-    // First check our mapping with the full name
-    if let Some(&c) = GLYPH_TO_UNICODE.get(name) {
-        return Some(c);
-    }
-
+/// The character that the glyph list has for a name. Some are private to Adobe.
+pub(crate) fn listed_char(name: &str) -> Option<char> {
     // Per Adobe Glyph List spec, strip the suffix after '.' to get the base glyph name.
     // E.g., "zero.tf" → "zero", "a.ss01" → "a", "hyphen.case" → "hyphen"
-    if let Some(dot_pos) = name.find('.') {
-        let base = &name[..dot_pos];
-        if let Some(&c) = GLYPH_TO_UNICODE.get(base) {
-            return Some(c);
-        }
+    let of = |name: &str| GLYPH_TO_UNICODE.get(name).copied();
+    of(name).or_else(|| of(name.split_once('.')?.0))
+}
+
+/// Convert a glyph name to its Unicode character
+pub fn glyph_to_char(name: &str) -> Option<char> {
+    if let Some(ch) = listed_char(name) {
+        return Some(expert_letter(ch).unwrap_or(ch));
     }
 
     // Try to parse uniXXXX format.

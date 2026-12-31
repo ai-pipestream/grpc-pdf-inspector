@@ -73,8 +73,8 @@ unpatched first, so the vendoring can be diffed against the crates.io
 tarball on its own, and each patch is a commit of its own on top of it.
 Every patch is an additive visibility change: nothing that was public
 changed shape, no threshold moved, and the crate parses exactly what it
-parsed before. `vendor/pdf-inspector/README.md` is the map;
-`AGENTS.md` has the rules for touching it.
+parsed before. `vendor/pdf-inspector/README.md` is the map, and says under
+"How the patches are kept auditable" what holds for a new one.
 
 **D18 — invisible text (render mode 3).** The content-stream walker
 recognised invisible text and took a parameter controlling whether to keep
@@ -498,6 +498,84 @@ runs to the next (about 7,700 runs, a table that came out as one paragraph,
   the modules' own go 50,000 levels and 100,000 runs deep on a stack of 128
   KB, and hold `page_tree` against lopdf on 3,000 made-up page trees.
 
+**Real-corpus run (2026-12-25): sound pages called garbled.** One page
+called garbled is one more page for OCR, and it takes the whole document off
+the route that needs no models. Of the 14 pages of ParseBench that were
+called so, seven are sound: a rate table whose columns are named `2 D O2 2 D
+C2`, a table of premiums, and five statistical and financial tables whose
+leaders have a space between their dots. In DocLayNet it was manuals that
+draw their tables with `+---+`, programs and equations.
+
+- *Patch* `d6539da`: `src/text_quality.rs`. One run of signs condemned its
+  page; now such runs have to be a fifth of it (over 35,900 pages they are
+  at most 18 per cent of a sound page and at least 26 of one whose fonts
+  decode to nothing), or the page as a whole has to be mostly signs.
+  Letters that are no language have to be none in words of four letters and
+  more as well. A page of rare symbols is sound when its letters read as a
+  language and fewer than one in ten of its words has a sign between two
+  letters. A dollar between letters is a lost space only where different
+  words stand before it.
+- *Patch* `4a056f4`: the words and letters of a page are the same however its
+  text is cut into runs, because runs that touch are read as one text for
+  them. A word of signs alone with three kinds of rare sign or more is broken
+  like one that has a sign between two letters. A page of nothing but signs is
+  garbled, even when they are of the kinds that lead from one text to the
+  next. What is asked of a run by itself (signs that are most of it, lost
+  characters, marks of a wrong encoding) is asked as before.
+- *Patches* `657e052`, `f30323b`, `5aa4667`, `268d500` and `93af6dd`: such a word
+  is spared when it is a formula, what a line has of one, or a number with what
+  can be beside it and marks of footnotes (`src/text_quality/formula.rs`). Each
+  number and each operator is where one can stand, and an operator is between
+  two values: `1*2+3^4`, `1+~!2`, `|12|+|34|*|56|`, `0.45*#&` and `5!*#` are,
+  `![@]#`, `!9"5&`, `+$#1*2^3`, `!+0#` and `+,,0$#` are not. Of the 38,121 such
+  words on pages whose fonts decode to nothing 0.8 per cent pass for one, and
+  the verdict on each of 41,000 pages is the same with and without the last
+  three. Brackets and the signs of comparisons are no kinds of sign, because
+  programs put them together (`<=>`).
+- *Patch* `e1115ca`: two runs touch when the gap between them is one that the
+  extraction writes no space for. Both ask `src/extractor/word_gap.rs`: 0.13 of
+  the letters' size between two small letters, 0.25 before a mark that closes
+  and 0.08 for all others. `657e052` had 0.13 for all.
+- *Measured* in what the service sends, with the patch below: pages called
+  garbled went from 14 to 7 of 503 (ParseBench), from 59 to 29 of 4,999
+  (DocLayNet's test pages), from 203 to 49 of 29,614 (its training pages),
+  from 3 to 1 of 2,863 (other real documents) and stayed at 1 of 868
+  (research papers). The 100 court opinions of the entry on symbol soup went
+  from 999 to 1,005 of their 2,307 pages. A dump of the same texts was
+  checked by its words: of 203 pages that are no longer garbled, 199 share 60
+  to 100 per cent of their words with other pages, and the other four hold
+  formulas, values and the rules of a grammar.
+- *Tests*: the crate's `text_quality/tests.rs`, with sound pages and garbled
+  ones for each rule.
+
+**Real-corpus run (2026-12-25): letters of expert fonts.** The numbers of an
+annual report set in old-style digits came out as empty boxes: Adobe's glyph
+list gives `oneoldstyle` the private character U+F731, and the ToUnicode map
+that a producer writes from it says the same.
+
+- *Patch* `f06e5c9`: `src/tounicode/expert.rs`. Old-style digits, small
+  capitals (as the lower-case letters they are set for), raised and lowered
+  letters, and the pieces of tall brackets have the characters they stand
+  for. In a ToUnicode map only when all of its private characters are
+  Adobe's, because a font of icons has codes of its own there.
+- *Patch* `159cebe`: that rule decides for every private character of a font.
+  The pieces of brackets and marks like `©` were read in any text before, and
+  an icon at one of their codes became a bracket. The private characters of
+  all three areas of Unicode count. Those of Adobe's that Unicode has nothing
+  for (`rupiah`, the accents of capitals) no longer stop the others. Names
+  that are codes, such as `uniF731`, are read by the rule of a map.
+- *Patch* `fac309b`: an encoding keeps the character that the glyph list has
+  for each name, and the built-in widths go by it (`src/extractor/fonts.rs`).
+  `Symbol` has two trade marks of which one is wider, and both are `™`. A
+  letter anywhere in a range counts as an ordinary letter beside a private
+  character.
+- *Measured*: pages with private characters went from 16 to 0 of the 868 of
+  papers, from 46 to 0 of DocLayNet's 4,993 test pages and from 254 to 13 of
+  its 29,544 training pages; what is left there are icons, and one page whose
+  font has a single piece of a bracket and no letter beside it.
+- *Tests*: the crate's `tounicode/expert/tests.rs`; `tests/expert_letters.rs`
+  reads a report through a running server.
+
 ### What the patches did not change
 
 The FULL layout verdict and the per-page OCR reasons are computed from the
@@ -526,10 +604,10 @@ and not worth doing yet.
 
 Several of these say "the crate does not emit it". That is no longer a wall,
 because the crate is vendored and patchable here; it is a cost. The bar for
-a patch is the one in `AGENTS.md`: additive, visible in its own commit, and
-never a change to what the crate parses. A row below that needs the crate to
-compute something new rather than to return something it already computes is
-the one to be careful with.
+a patch is the one in the crate's README: additive, visible in its own
+commit, and never a change to what the crate parses. A row below that needs
+the crate to compute something new rather than to return something it already
+computes is the one to be careful with.
 
 - **Sub- and superscript.** The extractor computes them from font-size
   ratio plus baseline offset and uses the result only for spacing, so

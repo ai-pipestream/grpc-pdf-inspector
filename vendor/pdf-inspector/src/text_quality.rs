@@ -26,9 +26,13 @@
 //! - **Symbol soup on the page's runs**: glyph codes passed through as low
 //!   ASCII, so a page of prose reads as `!"#$%&` ([`SymbolSoupStats`]).
 
-use crate::types::TextItem;
+use crate::extractor::word_gap::widest_in_a_word;
+use crate::types::{ItemType, TextItem};
 use crate::{add_ocr_reason, OCR_REASON_SUSPECTED_GARBLED_TEXT};
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod formula;
 
 /// Detect broken font encodings in extracted markdown text.
 ///
@@ -39,6 +43,8 @@ use std::collections::BTreeMap;
 ///    - More than 50% of `$` are between letters (clear substitution pattern), OR
 ///    - More than 20 letter-dollar-letter occurrences (even if some `$` are also
 ///      used as trailing/leading separators, 20+ is far beyond normal financial text).
+///
+///    Different words have to stand before them, as in running text.
 pub fn detect_encoding_issues(markdown: &str) -> bool {
     // Heuristic 1: U+FFFD replacement characters
     if markdown.contains('\u{FFFD}') {
@@ -51,30 +57,30 @@ pub fn detect_encoding_issues(markdown: &str) -> bool {
     }
 
     // Heuristic 3: substitution-cipher letter statistics (broken ToUnicode)
-    let mut stats = CipherGarbleStats::default();
-    stats.add_text(markdown);
-    stats.looks_garbled()
+    let mut letters = PageLetters::default();
+    letters.add_text(markdown);
+    letters.look_garbled()
 }
 
 fn has_dollar_as_space_pattern(markdown: &str) -> bool {
     let total_dollars = markdown.matches('$').count();
-    if total_dollars > 10 {
-        let bytes = markdown.as_bytes();
-        let mut letter_dollar_letter = 0usize;
-        for i in 1..bytes.len().saturating_sub(1) {
-            if bytes[i] == b'$'
-                && bytes[i - 1].is_ascii_alphabetic()
-                && bytes[i + 1].is_ascii_alphabetic()
-            {
-                letter_dollar_letter += 1;
-            }
-        }
-        if letter_dollar_letter > 20 || letter_dollar_letter * 2 > total_dollars {
-            return true;
+    if total_dollars <= 10 {
+        return false;
+    }
+    let mut between_letters = 0usize;
+    let mut words_before = BTreeSet::new();
+    for (at, _) in markdown.match_indices('$') {
+        let mut before = markdown[..at].rsplit(|ch: char| !ch.is_ascii_alphabetic());
+        let word = before.next().unwrap_or_default();
+        if !word.is_empty() && markdown[at + 1..].starts_with(|ch: char| ch.is_ascii_alphabetic()) {
+            between_letters += 1;
+            words_before.insert(word);
         }
     }
-
-    false
+    // A currency (`US$m`) and the names of a program (`NDB$count`) have the
+    // same word before every dollar.
+    let are_words = words_before.len() * 2 >= between_letters.min(20);
+    are_words && (between_letters > 20 || between_letters * 2 > total_dollars)
 }
 
 /// English letter frequencies (percent, a–z). Used as a natural-language
@@ -91,6 +97,10 @@ const ENGLISH_LETTER_FREQ: [f64; 26] = [
 /// `Certificate` extracted as `8VceZWZTReV`). Such text is 100% printable
 /// ASCII with word-like token lengths, so it defeats `is_garbage_text` and
 /// produces no replacement characters — it needs its own discriminator.
+///
+/// A table of codes and a page of formulas are no language either, but the
+/// words they still have are. So the verdict on a page is one on its words as
+/// well ([`PageLetters`]).
 #[derive(Debug, Default)]
 struct CipherGarbleStats {
     /// Case-folded ASCII letter histogram.
@@ -184,14 +194,22 @@ impl CipherGarbleStats {
         dot / (norm_obs * norm_en)
     }
 
+    /// Whether the letters are where a language written in Latin script puts
+    /// them.
+    fn reads_as_a_language(&self) -> bool {
+        self.ascii_letters >= MIN_LETTERS_FOR_GARBLE_SCORE && self.english_cosine() >= 0.80
+    }
+
     /// Thresholds validated against the 380-document pdf-evals snapshot
     /// corpus (0 false positives) and the garbled ParseBench `att10k` page
     /// (vowel ratio 0.245, case-shift rate 0.225, cosine 0.532). Closest
     /// legitimate document on each axis: vowel ratio 0.264 (circuit
     /// schematic), case-shift rate 0.021, cosine 0.801.
-    fn looks_garbled(&self) -> bool {
+    ///
+    /// `least` is the fewest ASCII letters that say something.
+    fn looks_garbled(&self, least: usize) -> bool {
         // Need a statistically meaningful, Latin-dominant sample.
-        if self.ascii_letters < MIN_LETTERS_FOR_GARBLE_SCORE
+        if self.ascii_letters < least
             || self.non_latin_letters > self.ascii_letters + self.latin_ext_letters
         {
             return false;
@@ -225,17 +243,52 @@ impl CipherGarbleStats {
 
         case_shifts || permuted_language
     }
+}
+
+/// The letters of a text, and those of its words by themselves.
+///
+/// Rate tables name their columns `2 D O2 2 D C2 2 E B2`, and an equation
+/// leaves `q j k` between its signs. Letters like those stand where no language
+/// puts them, and the page is sound. A shifted alphabet keeps the length of its
+/// words, so a page that it garbled has words, and they are garbled too.
+#[derive(Debug, Default)]
+struct PageLetters {
+    all: CipherGarbleStats,
+    in_words: CipherGarbleStats,
+}
+
+impl PageLetters {
+    fn add_text(&mut self, text: &str) {
+        self.all.add_text(text);
+        for word in text.split(|ch: char| !ch.is_ascii_alphabetic()) {
+            if word.len() >= LETTERS_OF_A_WORD {
+                self.in_words.add_text(word);
+            }
+        }
+    }
+
+    fn look_garbled(&self) -> bool {
+        self.all.looks_garbled(MIN_LETTERS_FOR_GARBLE_SCORE)
+            && self.in_words.looks_garbled(MIN_LETTERS_IN_WORDS)
+    }
 
     /// The letter statistics as a caller sees them.
     fn score(&self) -> LetterFrequencyScore {
         LetterFrequencyScore {
-            ascii_letters: self.ascii_letters,
-            english_cosine: self.english_cosine(),
-            english_shape_cosine: self.english_shape_cosine(),
-            looks_garbled: self.looks_garbled(),
+            ascii_letters: self.all.ascii_letters,
+            english_cosine: self.all.english_cosine(),
+            english_shape_cosine: self.all.english_shape_cosine(),
+            looks_garbled: self.look_garbled(),
         }
     }
 }
+
+/// How many ASCII letters in a row are a word, and not a code or a variable.
+const LETTERS_OF_A_WORD: usize = 4;
+
+/// Fewest letters in words that a verdict on them needs. Garbled pages of the
+/// benchmark sets have 300 and more.
+const MIN_LETTERS_IN_WORDS: usize = 100;
 
 /// Fewest ASCII letters a page must contribute before its letter statistics
 /// mean anything.
@@ -274,7 +327,8 @@ pub struct LetterFrequencyScore {
     pub english_shape_cosine: f64,
     /// Whether this page's statistics fire the crate's own garble verdict,
     /// which is [`MIN_LETTERS_FOR_GARBLE_SCORE`], a Latin-dominance check,
-    /// a vowel-ratio floor and the two cosines above taken together.
+    /// a vowel-ratio floor and the two cosines above taken together, for all of
+    /// the page's letters and for those in words of four letters and more.
     pub looks_garbled: bool,
 }
 
@@ -305,12 +359,23 @@ pub struct TextQualityReport {
 #[derive(Debug, Default)]
 struct PageTextQualityEvidence {
     chars: usize,
+    signs: SignStats,
     replacement_chars: usize,
     replacement_spans: usize,
     longest_replacement_run: usize,
-    cipher_garble: CipherGarbleStats,
+    /// Letters, digits and signs of the runs that are mostly signs.
+    garbage_chars: usize,
+    letters: PageLetters,
     symbol_soup: SymbolSoupStats,
 }
+
+/// One part in how many of a page must be runs of signs before they condemn
+/// it.
+///
+/// A sound page has such runs too: a line of a program, a rule made of equals
+/// signs, an equation. Over 35,900 pages they are at most 18% of a sound one,
+/// and at least 26% of a page whose fonts decode to nothing.
+const GARBAGE_PART: usize = 5;
 
 /// Fewest counted characters a page must contribute before its symbol share
 /// is read as a verdict. Below this a short caption full of operators or a
@@ -327,6 +392,13 @@ pub const MIN_CHARS_FOR_SYMBOL_SOUP: usize = 200;
 /// fonts carry no ToUnicode sit at a median of 0.36. 0.15 keeps a margin on
 /// both sides.
 const SYMBOL_SOUP_SHARE: f64 = 0.15;
+
+/// One in how many words is broken where the signs of a page stand for letters.
+///
+/// The text behind a poor scan has `~` for what nobody could read, and its
+/// other letters still read as a language. At least 22% of the words of such
+/// pages are broken, and at most 5% on a sound page of as many signs.
+const BROKEN_WORDS: usize = 10;
 
 /// Symbol-soup statistics: how much of a page is ASCII punctuation that
 /// prose almost never uses.
@@ -348,29 +420,32 @@ const SYMBOL_SOUP_SHARE: f64 = 0.15;
 struct SymbolSoupStats {
     counted: usize,
     symbols: usize,
+    /// Words of two letters and more, and those of signs that are broken.
+    words: usize,
+    /// Those that no language has ([`is_broken_word`], [`is_word_of_signs`]).
+    broken_words: usize,
 }
 
 impl SymbolSoupStats {
     fn add_text(&mut self, text: &str) {
         let chars: Vec<char> = text.chars().collect();
-        let mut i = 0usize;
-        while i < chars.len() {
-            let ch = chars[i];
-            let mut run_end = i + 1;
-            while run_end < chars.len() && chars[run_end] == ch {
-                run_end += 1;
-            }
-            if ch.is_whitespace() || run_end - i >= 3 {
-                i = run_end;
-                continue;
-            }
-            for at in i..run_end {
-                self.counted += 1;
-                if is_rare_symbol(&chars, at) {
-                    self.symbols += 1;
+        for word in chars.split(|ch| ch.is_whitespace()) {
+            let (mut symbols, mut at) = (0, 0);
+            for run in word.chunk_by(|a, b| a == b) {
+                let end = at + run.len();
+                if run.len() < 3 {
+                    self.counted += run.len();
+                    symbols += (at..end).filter(|&at| is_rare_symbol(word, at)).count();
                 }
+                at = end;
             }
-            i = run_end;
+            self.symbols += symbols;
+            // No word breaks without a symbol.
+            let is_of_signs = symbols > 0 && is_word_of_signs(word);
+            let is_broken = is_of_signs || symbols > 0 && is_broken_word(word);
+            let is_word = word.iter().filter(|ch| ch.is_alphabetic()).nth(1).is_some();
+            self.words += usize::from(is_word || is_of_signs);
+            self.broken_words += usize::from(is_broken);
         }
     }
 
@@ -379,9 +454,39 @@ impl SymbolSoupStats {
             .then(|| self.symbols as f64 / self.counted as f64)
     }
 
-    fn looks_garbled(&self) -> bool {
-        self.share().is_some_and(|share| share >= SYMBOL_SOUP_SHARE)
+    /// A manual draws its tables with `+---+` and `|`, and a program is full of
+    /// braces. Where the letters between the signs read as a language and its
+    /// words are whole, the signs are what the page shows.
+    fn looks_garbled(&self, letters: &CipherGarbleStats) -> bool {
+        let is_language =
+            letters.reads_as_a_language() && self.broken_words * BROKEN_WORDS < self.words;
+        !is_language && self.share().is_some_and(|share| share >= SYMBOL_SOUP_SHARE)
     }
+}
+
+/// Whether a sign stands between two letters of a word, as in `emp~oyee`. The
+/// brackets, quotes and equals signs of a markup language part its words, so
+/// they break none.
+fn is_broken_word(word: &[char]) -> bool {
+    let is_sign = |ch: char| {
+        matches!(
+            ch,
+            '!' | '#' | '$' | '%' | '*' | '+' | '@' | '\\' | '^' | '|' | '~'
+        )
+    };
+    word.windows(3)
+        .any(|at| at[0].is_alphabetic() && is_sign(at[1]) && at[2].is_alphabetic())
+}
+
+/// Whether a word is nothing but signs and digits, with three kinds of rare
+/// sign or more, and no formula: `!"!9"5&%`. Brackets and the signs of
+/// comparisons are for programs, too (`<%=`), and are no kinds.
+fn is_word_of_signs(word: &[char]) -> bool {
+    let is_sign = |&at: &usize| !"<=>[]{}".contains(word[at]) && is_rare_symbol(word, at);
+    let signs = (0..word.len()).filter(is_sign).map(|at| word[at]);
+    signs.collect::<BTreeSet<char>>().len() > 2
+        && !word.iter().any(|ch| ch.is_alphabetic())
+        && !formula::is_formula(&word.iter().collect::<String>())
 }
 
 /// Whether the character at `at` is a symbol prose rarely uses, leaving out
@@ -404,53 +509,94 @@ fn is_rare_symbol(chars: &[char], at: usize) -> bool {
     }
 }
 
+/// What is wrong with a run of text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TextSpanIssueKind {
+    /// It has characters that say nothing was decoded.
     Replacement,
+    /// It is mostly signs. Some runs of a sound page are ([`GARBAGE_PART`]).
+    Garbage,
+    /// No sound page has a run like it.
     Strong,
+}
+
+/// Whether `next` goes on where `last` ended, so that one word may stand in
+/// both. Runs of one style are one run by now, with a space for each wider
+/// gap, and the same gap parts two words of two styles.
+fn goes_on(last: &TextItem, next: &TextItem) -> bool {
+    let size = last.font_size.max(next.font_size);
+    last.page == next.page
+        && (next.y - last.y).abs() <= size * 0.5
+        && next.x >= last.x
+        && next.x - (last.x + last.width) <= size * widest_in_a_word(&last.text, &next.text)
+}
+
+/// The texts of runs, those that touch as one, and the page of each.
+fn joined_texts<'a>(
+    runs: impl Iterator<Item = &'a TextItem>,
+) -> impl Iterator<Item = (u32, Cow<'a, str>)> {
+    let mut runs = runs.peekable();
+    std::iter::from_fn(move || {
+        let mut last = runs.next()?;
+        let mut text = Cow::Borrowed(last.text.as_str());
+        while let Some(next) = runs.next_if(|next| goes_on(last, next)) {
+            text.to_mut().push_str(&next.text);
+            last = next;
+        }
+        Some((last.page, text))
+    })
 }
 
 pub fn analyze_text_quality(items: &[TextItem]) -> TextQualityReport {
     let mut reasons_by_page = BTreeMap::new();
     let mut evidence_by_page = BTreeMap::<u32, PageTextQualityEvidence>::new();
 
-    for item in items {
-        if !matches!(item.item_type, crate::types::ItemType::Text) {
-            continue;
-        }
-
+    let runs = items
+        .iter()
+        .filter(|item| matches!(item.item_type, ItemType::Text));
+    for item in runs.clone() {
         let evidence = evidence_by_page.entry(item.page).or_default();
         evidence.chars += item.text.chars().filter(|ch| !ch.is_whitespace()).count();
-        evidence.cipher_garble.add_text(&item.text);
-        evidence.symbol_soup.add_text(&item.text);
+        evidence.signs.add_text(&item.text);
 
-        match text_span_decoding_issue_kind(&item.text) {
-            Some(TextSpanIssueKind::Strong) => {
-                add_ocr_reason(
-                    &mut reasons_by_page,
-                    item.page,
-                    OCR_REASON_SUSPECTED_GARBLED_TEXT,
-                );
-            }
-            Some(TextSpanIssueKind::Replacement) => {
-                let stats = replacement_text_stats(&item.text);
-                evidence.replacement_chars += stats.0;
-                evidence.replacement_spans += 1;
-                evidence.longest_replacement_run = evidence.longest_replacement_run.max(stats.1);
-            }
-            None => {}
+        let issue = text_span_decoding_issue_kind(&item.text);
+        if issue == Some(TextSpanIssueKind::Strong) {
+            add_ocr_reason(
+                &mut reasons_by_page,
+                item.page,
+                OCR_REASON_SUSPECTED_GARBLED_TEXT,
+            );
         }
+        if issue == Some(TextSpanIssueKind::Garbage) {
+            evidence.garbage_chars += SignStats::of(&item.text).total();
+        }
+        // A run of replacement characters is mostly signs as well.
+        if has_replacement_text_run(&item.text) {
+            let stats = replacement_text_stats(&item.text);
+            evidence.replacement_chars += stats.0;
+            evidence.replacement_spans += 1;
+            evidence.longest_replacement_run = evidence.longest_replacement_run.max(stats.1);
+        }
+    }
+    // The words of a page do not depend on how it is cut.
+    for (page, text) in joined_texts(runs) {
+        let evidence = evidence_by_page.entry(page).or_default();
+        evidence.letters.add_text(&text);
+        evidence.symbol_soup.add_text(&text);
     }
 
     let mut letter_frequency = BTreeMap::new();
     for (page, evidence) in evidence_by_page {
-        letter_frequency.insert(page, evidence.cipher_garble.score());
+        letter_frequency.insert(page, evidence.letters.score());
         if reasons_by_page.contains_key(&page) {
             continue;
         }
         if page_replacement_evidence_needs_ocr(&evidence)
-            || evidence.cipher_garble.looks_garbled()
-            || evidence.symbol_soup.looks_garbled()
+            || evidence.signs.are_most()
+            || evidence.signs.are_all()
+            || evidence.garbage_chars * GARBAGE_PART > evidence.chars
+            || evidence.letters.look_garbled()
+            || evidence.symbol_soup.looks_garbled(&evidence.letters.all)
         {
             add_ocr_reason(
                 &mut reasons_by_page,
@@ -486,12 +632,15 @@ fn text_span_decoding_issue_kind(text: &str) -> Option<TextSpanIssueKind> {
         return None;
     }
 
-    if has_dollar_as_space_pattern(text)
-        || has_private_use_text_run(text)
-        || is_cid_garbage(text)
-        || has_cid_control_token(text)
-    {
+    // Plain ASCII, as most runs are, has none of what the others look for.
+    let has_strange_letters =
+        || has_private_use_text_run(text) || is_mojibake(text) || has_cid_control_token(text);
+    if has_dollar_as_space_pattern(text) || !text.is_ascii() && has_strange_letters() {
         return Some(TextSpanIssueKind::Strong);
+    }
+
+    if is_garbage_text(text) {
+        return Some(TextSpanIssueKind::Garbage);
     }
 
     if has_replacement_text_run(text) {
@@ -540,6 +689,9 @@ fn page_replacement_evidence_needs_ocr(evidence: &PageTextQualityEvidence) -> bo
 }
 
 fn has_replacement_text_run(text: &str) -> bool {
+    if text.is_ascii() {
+        return false;
+    }
     let (replacement, longest_run) = replacement_text_stats(text);
     longest_run >= 2 || replacement >= 3
 }
@@ -590,7 +742,7 @@ fn token_has_cid_control(token: &str) -> bool {
     total >= 5 && c1_control >= 2 && c1_control * 20 >= total
 }
 
-fn is_private_use_char(ch: char) -> bool {
+pub(crate) fn is_private_use_char(ch: char) -> bool {
     matches!(
         ch as u32,
         0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD
@@ -603,53 +755,89 @@ fn is_private_use_char(ch: char) -> bool {
 /// where most characters are punctuation/symbols. Real text in any language
 /// has >50% alphanumeric characters.
 pub(crate) fn is_garbage_text(markdown: &str) -> bool {
-    let mut alphanum = 0usize;
-    let mut non_alphanum = 0usize;
+    markdown.len() >= LEAST_SIGNS && SignStats::of(markdown).are_most()
+}
 
-    let chars: Vec<char> = markdown.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        let ch = chars[i];
-        let mut run_end = i + 1;
-        while run_end < chars.len() && chars[run_end] == ch {
-            run_end += 1;
-        }
+/// Fewest letters, digits and signs that say something by their shares.
+const LEAST_SIGNS: usize = 50;
 
-        let is_decorative_leader = matches!(ch, '.' | '_' | '·') && run_end - i >= 3;
-        if !is_decorative_leader {
-            for &run_ch in &chars[i..run_end] {
-                if run_ch.is_whitespace() {
-                    continue;
-                }
-                // Skip markdown syntax chars that we add (not from the PDF)
-                if matches!(run_ch, '#' | '*' | '|' | '-' | '\n') {
-                    continue;
-                }
-                if run_ch.is_alphanumeric() {
-                    alphanum += 1;
-                } else {
-                    non_alphanum += 1;
-                }
-            }
-        }
-        i = run_end;
+/// How many letters and digits a text has, and how many other characters.
+///
+/// Leaders count as neither: three and more of one sign, as they lead from a
+/// name to its number or part a page. A financial report sets a space between
+/// their dots, and a list of contents may show each in a run of its own.
+/// Markdown's own signs do not count either, because they are not from the PDF.
+#[derive(Debug, Default)]
+struct SignStats {
+    alphanum: usize,
+    other: usize,
+    of_leaders: usize,
+    last: Option<char>,
+    /// How many of the last character stand side by side.
+    in_a_row: usize,
+}
+
+impl SignStats {
+    fn of(text: &str) -> Self {
+        let mut stats = Self::default();
+        stats.add_text(text);
+        stats
     }
 
-    let total = alphanum + non_alphanum;
-    total >= 50 && alphanum * 2 < total
+    fn add_text(&mut self, text: &str) {
+        for ch in text.chars().filter(|ch| !ch.is_whitespace()) {
+            self.in_a_row = if self.last == Some(ch) {
+                self.in_a_row + 1
+            } else {
+                1
+            };
+            self.last = Some(ch);
+            match ch {
+                '#' | '*' | '|' | '-' => {}
+                '.' | '_' | '·' | '…' | '=' | '~' | ':' | '•' | '–' | '—' if self.in_a_row > 2 =>
+                {
+                    // It is a leader from here on, and two of it were counted.
+                    if self.in_a_row == 3 {
+                        self.other -= 2;
+                        self.of_leaders += 2;
+                    }
+                    self.of_leaders += 1;
+                }
+                ch if ch.is_alphanumeric() => self.alphanum += 1,
+                _ => self.other += 1,
+            }
+        }
+    }
+
+    fn total(&self) -> usize {
+        self.alphanum + self.other
+    }
+
+    fn are_most(&self) -> bool {
+        self.total() >= LEAST_SIGNS && self.alphanum * 2 < self.total()
+    }
+
+    /// Whether there is nothing to read, only signs. Leaders that lead from
+    /// nothing to nothing are signs like the others.
+    fn are_all(&self) -> bool {
+        self.alphanum == 0 && self.other + self.of_leaders >= LEAST_SIGNS
+    }
 }
 
 /// Detect garbage from failed CID-to-Unicode mapping on Identity-H fonts.
 ///
 /// When CID values don't correspond to Unicode codepoints, the raw bytes often
 /// produce characters in the C1 control range (U+0080–U+009F) or Private Use
-/// Area, mixed with random Latin Extended characters.  Valid text in any
-/// language almost never contains C1 controls.  We also fall back to the
-/// general `is_garbage_text` check for non-alphanumeric-heavy patterns.
+/// Area, mixed with random Latin Extended characters ([`is_mojibake`]).  We
+/// also fall back to the general `is_garbage_text` check for
+/// non-alphanumeric-heavy patterns.
 pub(crate) fn is_cid_garbage(text: &str) -> bool {
-    if is_garbage_text(text) {
-        return true;
-    }
+    is_garbage_text(text) || is_mojibake(text)
+}
+
+/// Whether CID values came through as C1 controls or as accented letters.
+/// Valid text in any language almost never contains C1 controls.
+fn is_mojibake(text: &str) -> bool {
     let mut total = 0usize;
     let mut c1_control = 0usize;
     let mut high_latin = 0usize;
@@ -689,13 +877,22 @@ pub(crate) fn is_cid_garbage(text: &str) -> bool {
 }
 
 #[cfg(test)]
+mod tests;
+
+#[cfg(test)]
 mod symbol_soup_tests {
-    use super::SymbolSoupStats;
+    use super::{CipherGarbleStats, SymbolSoupStats};
 
     fn stats(text: &str) -> SymbolSoupStats {
         let mut stats = SymbolSoupStats::default();
         stats.add_text(text);
         stats
+    }
+
+    fn looks_garbled(text: &str) -> bool {
+        let mut letters = CipherGarbleStats::default();
+        letters.add_text(text);
+        stats(text).looks_garbled(&letters)
     }
 
     const PROSE: &str = "The court held that the district court did not abuse its discretion \
@@ -705,9 +902,8 @@ mod symbol_soup_tests {
 
     #[test]
     fn prose_is_not_symbol_soup() {
-        let stats = stats(PROSE);
-        assert!(stats.share().expect("long enough to measure") < 0.01);
-        assert!(!stats.looks_garbled());
+        assert!(stats(PROSE).share().expect("long enough to measure") < 0.01);
+        assert!(!looks_garbled(PROSE));
     }
 
     #[test]
@@ -717,9 +913,8 @@ mod symbol_soup_tests {
             H\"8!9’$% % 5& ’ ! !\"%!!\"!!’& &\" !! & #F!!7G () $% # # %#& # #, # 3%\" \
             ())*+%H,%!’!\"\"’& !\"\"’ ! !. !! & !!&JFKL% ! KL !! !!&%& & \" KL G %012+- \
             3 ! &’ &!!!’ &’!!\"!!% ! \" ! ’&!! &’!&’ !!28\"% !!!\"\" &1\"!!# E-5<<A):C::5<%!9";
-        let stats = stats(soup);
-        assert!(stats.share().expect("long enough to measure") > 0.30);
-        assert!(stats.looks_garbled());
+        assert!(stats(soup).share().expect("long enough to measure") > 0.30);
+        assert!(looks_garbled(soup));
     }
 
     #[test]
@@ -729,15 +924,16 @@ mod symbol_soup_tests {
         let table = "Entry Level 49.8% 7.2% 2.6% 2.2% 6.4% 6.8% 8.0% 1.4% 1.5% 1.3% 4.0% \
             SFL L1 52.0% 9.4% 1.6% 3.0% 5.3% 5.1% 9.6% 4.3% 2.0% 0.3% 3.6% 3.1% 0.8% \
             Revenue $12,400 $9,100 $3,300 item #3 item #4 item #5 total $24,800 ";
-        let stats = stats(&format!("{toc}{table}{table}"));
+        let page = format!("{toc}{table}{table}");
+        let stats = stats(&page);
         assert_eq!(stats.symbols, 0, "{stats:?}");
-        assert!(!stats.looks_garbled());
+        assert!(!looks_garbled(&page));
     }
 
     #[test]
     fn a_short_run_is_not_measured() {
-        let stats = stats("!\"#$%& <=> @[]^");
-        assert_eq!(stats.share(), None);
-        assert!(!stats.looks_garbled());
+        let short = "!\"#$%& <=> @[]^";
+        assert_eq!(stats(short).share(), None);
+        assert!(!looks_garbled(short));
     }
 }
