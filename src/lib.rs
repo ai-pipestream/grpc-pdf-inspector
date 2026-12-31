@@ -44,6 +44,7 @@ mod sink;
 pub mod spans;
 pub mod structure;
 pub mod table_evidence;
+pub mod table_finder;
 pub mod table_grid;
 pub mod tables;
 mod wire;
